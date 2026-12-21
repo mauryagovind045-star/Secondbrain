@@ -16,6 +16,15 @@ At its center sits the oath it's built around:
 - **Objectives** — long-game goals with click-to-set progress bars
 - **Night Watch** — a live clock that knows when Gotham's hours begin (9 PM–5 AM)
 
+## Getting around
+
+- **⌘K** (or `/`, or `N`): search everything, jump to a page, or capture. Type `250 petrol` to log an expense; the category is guessed for you.
+- **G then a letter** jumps to a page: `D` Command, `M` Missions, `C` Calendar, `R` Dreams, `L` Ledger, `B` Library, `J` Journal. Press `?` for the full list.
+- **Double-click** a mission, habit, objective or expense note to rename it.
+- Every delete shows an **Undo** toast.
+- Pages have their own URLs (`#ledger`, `#journal`…), so refresh and the back button work.
+- Installable as an app on phone and desktop, and opens offline.
+
 ## Running it
 
 It's a single `index.html` — no build, no dependencies.
