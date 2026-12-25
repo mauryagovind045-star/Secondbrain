@@ -1030,8 +1030,11 @@
 
   .lg-filter{ margin-bottom:10px; flex-wrap:wrap; }
   .lg-filter input{ flex:1 1 260px; min-width:0; }
-  .lg-filter select{ flex:0 1 160px; min-width:0; }
+  .lg-filter select{ flex:0 1 140px; min-width:0; }
   .lg-filter select.on{ border-color:var(--red); }
+  .exp-item .amt.in, .lg-found .in{ color:var(--ok); }
+  .exp-item .amt.out, .lg-found .out{ color:var(--red); }
+  .exp-item .cat.in{ color:var(--ok); }
   .lg-found{ display:flex; align-items:center; gap:10px; }
   .lg-fold{
     display:flex; align-items:center; gap:10px; width:100%; min-height:44px;
@@ -1341,6 +1344,7 @@
     .row > input, .row > textarea{ flex:1 1 130px !important; min-width:0 !important; max-width:none !important; width:auto; }
     .row > select{ flex:1 1 90px; }
     .row.lg-filter > input{ flex-basis:100% !important; }
+    .row.lg-filter > select{ padding-left:10px; padding-right:26px; background-position:right 9px center; }
     .row > input[type="date"]{ flex-basis:152px !important; }
     .row > button.primary{ flex:0 0 auto; }
     .row:has(> input[type="date"]) > button.primary{ flex:1 0 auto; }
@@ -1792,6 +1796,9 @@
         <input id="lg-search" placeholder="Search entries — note, category, month (e.g. fuel, dec)…" aria-label="Search expenses">
         <select id="lg-month" aria-label="Show one month"></select>
         <select id="lg-tag" aria-label="Show one tag"></select>
+        <select id="lg-dir" aria-label="Show money in or out">
+          <option value="">In/Out</option><option value="in">Credited</option><option value="out">Debited</option>
+        </select>
       </div>
       <button class="lg-fold" id="lg-fold" aria-expanded="false" aria-controls="ledger-full"></button>
       <ul class="list" id="ledger-full" hidden></ul>
@@ -2880,7 +2887,11 @@
         '<button class="ghost" id="budget-clear" style="font-size:11px">clear</button></div>');
   }
   let lgQuery = '';
-  let lgMonth = '', lgTag = ''; // 'YYYY-MM' and a CATS key; empty means all
+  let lgMonth = '', lgTag = '', lgDir = ''; // 'YYYY-MM', a CATS key, 'in' or 'out'; empty means all
+  /* Money that came into the bank. Kept apart from db.credits (the credit book) and
+     from db.income, which counts towards the yearly target: a credit can be a refund, a deposit or money passing through. */
+  const bankIn = () => Array.isArray(db.bankIn) ? db.bankIn : (db.bankIn = []);
+  $('lg-cat').insertAdjacentHTML('beforeend', '<option value="credit">+ CREDITED</option>');
   let lgOpen = false; // the entry list stays folded until asked for; a search or filter always shows its matches
   function renderExpenses() {
     const today = todayKey();
@@ -2895,8 +2906,8 @@
       '<span>THIS MONTH <b>' + rupee(monthTotal) + '</b></span>';
     $('exp-budget').innerHTML = budgetHTML(monthTotal, true);
     $('exp-budget').hidden = !db.budget;
-    $('exp-open').textContent = db.expenses.length
-      ? '▸ ' + db.expenses.length + ' ENTRIES — OPEN THE LEDGER'
+    $('exp-open').textContent = db.expenses.length + bankIn().length
+      ? '▸ ' + (db.expenses.length + bankIn().length) + ' ENTRIES — OPEN THE LEDGER'
       : '▸ OPEN THE LEDGER';
 
     // full page: totals, budget, 6-month trend, category breakdown, list
@@ -2938,7 +2949,9 @@
       .join('') || '<div class="empty" style="padding:30px 0">No spends this month yet</div>';
 
     const q = lgQuery.trim().toLowerCase();
-    const have = [...new Set(db.expenses.map(e => e.date.slice(0, 7)))].sort().reverse();
+    const inn = new Set(bankIn());
+    const all = [...db.expenses, ...inn].sort((a, b) => b.date.localeCompare(a.date));
+    const have = [...new Set(all.map(e => e.date.slice(0, 7)))].sort().reverse();
     const used = Object.keys(CATS).filter(c => c === lgTag || db.expenses.some(e => e.cat === c));
     if (!have.includes(lgMonth)) lgMonth = '';
     const fill = (id, all, opts, val) => {
@@ -2949,28 +2962,50 @@
       el.classList.toggle('on', !!val);
     };
     fill('lg-month', 'All months', have.map(m =>
-      [m, new Date(m + '-01T00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })]), lgMonth);
+      [m, new Date(m + '-01T00:00').toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })]), lgMonth);
     fill('lg-tag', 'All tags', used.map(c => [c, CATS[c]]), lgTag);
-    const picking = !!(q || lgMonth || lgTag);
-    const rows = !picking ? db.expenses : db.expenses.filter(e =>
+    $('lg-dir').value = lgDir;
+    $('lg-dir').classList.toggle('on', !!lgDir);
+    const picking = !!(q || lgMonth || lgTag || lgDir);
+    const rows = !picking ? all : all.filter(e =>
+      (!lgDir || inn.has(e) === (lgDir === 'in')) &&
       (!lgMonth || e.date.slice(0, 7) === lgMonth) && (!lgTag || e.cat === lgTag) &&
-      ((e.note || '') + ' ' + (CATS[e.cat] || e.cat) + ' ' + shortDate(e.date) + ' ' + e.amt).toLowerCase().includes(q));
+      ((e.note || '') + ' ' + (inn.has(e) ? 'credited' : 'debited ' + (CATS[e.cat] || e.cat)) + ' ' + shortDate(e.date) + ' ' + e.amt).toLowerCase().includes(q));
     const ul = $('ledger-full');
     const fold = $('lg-fold');
-    fold.hidden = picking || !db.expenses.length;
+    fold.hidden = picking || !all.length;
     fold.setAttribute('aria-expanded', lgOpen);
-    fold.innerHTML = '<span>' + (lgOpen ? 'Hide entries' : 'Show entries') + '</span><span class="n">' + db.expenses.length + '</span><i></i>';
+    fold.innerHTML = '<span>' + (lgOpen ? 'Hide entries' : 'Show entries') + '</span><span class="n">' + all.length + '</span><i></i>';
     ul.hidden = !fold.hidden && !lgOpen;
     if (ul.hidden) { ul.innerHTML = ''; return; }
     ul.innerHTML = rows.length ? '' : '<div class="empty">' + (picking ? 'No entries match.' : 'Nothing logged. Every rupee gets counted.') + '</div>';
-    if (picking) {
-      ul.insertAdjacentHTML('afterbegin', '<div class="tgroup lg-found" style="margin-top:0"><span>' + rows.length + (rows.length === 1 ? ' entry · ' : ' entries · ') +
-        rupee(rows.reduce((s, e) => s + e.amt, 0)) + '</span><button class="ghost">Clear</button></div>');
-      ul.querySelector('.lg-found button').onclick = () => lgFind('');
+    if (rows.length || picking) {
+      const sum = way => rows.reduce((t, e) => t + (inn.has(e) === way ? e.amt : 0), 0), got = sum(true), spent = sum(false);
+      ul.insertAdjacentHTML('afterbegin', '<div class="tgroup lg-found" style="margin-top:0"><span>' + rows.length + (rows.length === 1 ? ' entry' : ' entries') +
+        (got ? ' · <span class="in">credited ' + rupee(got) + '</span>' : '') +
+        (spent ? ' · <span class="out">debited ' + rupee(spent) + '</span>' : '') + '</span>' +
+        (picking ? '<button class="ghost">Clear</button>' : '') + '</div>');
+      if (picking) ul.querySelector('.lg-found button').onclick = () => lgFind('');
     }
     rows.forEach(e => {
       const li = document.createElement('li');
       li.className = 'exp-item';
+      if (inn.has(e)) {
+        li.innerHTML =
+          '<span class="when">' + shortDate(e.date) + '</span>' +
+          '<span class="txt">' + esc(e.note || '—') + '</span>' +
+          '<span class="cat in">Credited</span>' +
+          '<span class="amt in">+' + rupee(e.amt) + '</span>' +
+          '<button class="ghost" aria-label="Delete credit">✕</button>';
+        inlineEdit(li.querySelector('.txt'), () => e.note || '', v => {
+          const x = bankIn().find(x => x.id === e.id);
+          if (x) { x.note = v; save(); }
+          renderExpenses();
+        }, true);
+        li.querySelector('.ghost').onclick = () => { db.bankIn = bankIn().filter(x => x.id !== e.id); save(); renderExpenses(); };
+        ul.appendChild(li);
+        return;
+      }
       li.innerHTML =
         '<span class="when">' + shortDate(e.date) + '</span>' +
         '<span class="txt">' + esc(e.note || '—') + '</span>' +
@@ -2980,7 +3015,7 @@
         ((e.shots || []).length
           ? '<button class="shot-thumb" aria-label="View screenshot">' + (e.shots.length > 1 ? '<i>' + e.shots.length + '</i>' : '') + '</button>'
           : '<button class="ghost shot-add" aria-label="Add a screenshot" title="Add a screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg></button>') +
-        '<span class="amt">' + rupee(e.amt) + '</span>' +
+        '<span class="amt out">−' + rupee(e.amt) + '</span>' +
         '<button class="ghost" aria-label="Delete expense">✕</button>';
       const th = li.querySelector('.shot-thumb');
       if (th) {
@@ -3007,17 +3042,26 @@
   }
   $('lg-search').addEventListener('input', e => { lgQuery = e.target.value; renderExpenses(); });
   function lgFind(q) { // start over with just this search
-    $('lg-search').value = lgQuery = q; lgMonth = lgTag = ''; renderExpenses();
+    $('lg-search').value = lgQuery = q; lgMonth = lgTag = lgDir = ''; renderExpenses();
   }
   $('lg-month').onchange = e => { lgMonth = e.target.value; renderExpenses(); };
-  $('lg-tag').onchange = e => { lgTag = e.target.value; renderExpenses(); };
+  // only spending carries tags, so a tag and "credited" can't both be picked
+  $('lg-tag').onchange = e => { lgTag = e.target.value; if (lgTag && lgDir === 'in') lgDir = ''; renderExpenses(); };
+  $('lg-dir').onchange = e => { lgDir = e.target.value; if (lgDir === 'in') lgTag = ''; renderExpenses(); };
   $('lg-fold').onclick = () => { lgOpen = !lgOpen; renderExpenses(); };
   $('exp-open').onclick = () => showView('ledger');
   function addExpense(p) {
     const amt = parseInt($(p + '-amt').value, 10);
     if (isNaN(amt) || amt <= 0) { $(p + '-amt').focus(); return; }
-    db.expenses.unshift({ id: uid(), amt, note: $(p + '-note').value.trim(), cat: $(p + '-cat').value, date: $(p + '-date').value || todayKey() });
-    db.expenses.sort((a, b) => b.date.localeCompare(a.date));
+    const rec = { id: uid(), amt, note: $(p + '-note').value.trim(), date: $(p + '-date').value || todayKey() };
+    if ($(p + '-cat').value === 'credit') {
+      bankIn().push(rec);
+      $(p + '-cat').value = 'misc'; // so the next spend isn't logged as money in
+      toast('+' + rupee(amt) + ' credited', 'ok');
+    } else {
+      db.expenses.unshift({ ...rec, cat: $(p + '-cat').value });
+      db.expenses.sort((a, b) => b.date.localeCompare(a.date));
+    }
     $(p + '-amt').value = ''; $(p + '-note').value = ''; $(p + '-date').value = '';
     save(); renderExpenses();
   }
