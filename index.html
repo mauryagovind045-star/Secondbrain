@@ -1020,9 +1020,25 @@
     font-family:var(--mono); font-size:8px; letter-spacing:.1em;
     text-transform:uppercase; color:var(--faint); flex:none;
   }
+  .exp-item .cat.pick{ position:relative; cursor:pointer; }
+  .exp-item .cat.pick:hover, .exp-item .cat.pick:focus-within{ color:var(--text); text-decoration:underline; text-underline-offset:3px; }
+  /* the real select sits invisibly over the tag; 16px stops iPhone zooming in on it */
+  .exp-item .cat.pick select{ position:absolute; inset:-10px -4px; width:calc(100% + 8px); height:calc(100% + 20px); min-height:0; padding:0; opacity:0; font-size:16px; cursor:pointer; }
   .exp-item .amt{
     font-family:var(--mono); font-size:11.5px; color:var(--text); flex:none;
   }
+
+  .lg-fold{
+    display:flex; align-items:center; gap:10px; width:100%; min-height:44px;
+    padding:0 14px; text-align:left;
+  }
+  .lg-fold .n{ font-family:var(--mono); font-size:11px; color:var(--faint); }
+  .lg-fold i{
+    margin-left:auto; width:7px; height:7px; flex:none;
+    border:solid currentColor; border-width:0 1.5px 1.5px 0;
+    transform:translateY(-2px) rotate(45deg);
+  }
+  .lg-fold[aria-expanded="true"] i{ transform:translateY(2px) rotate(225deg); }
 
   /* ---------- credit book ---------- */
   .credit-head{
@@ -1769,7 +1785,8 @@
       <div class="row" style="margin-bottom:10px">
         <input id="lg-search" placeholder="Search entries — note, category, month (e.g. fuel, dec)…" aria-label="Search expenses">
       </div>
-      <ul class="list" id="ledger-full"></ul>
+      <button class="lg-fold" id="lg-fold" aria-expanded="false" aria-controls="ledger-full"></button>
+      <ul class="list" id="ledger-full" hidden></ul>
 
       <div class="credit-head" id="income-head">
         <h3>Income</h3><span class="tag">What came in, and from whom</span>
@@ -2855,6 +2872,7 @@
         '<button class="ghost" id="budget-clear" style="font-size:11px">clear</button></div>');
   }
   let lgQuery = '';
+  let lgOpen = false; // the entry list stays folded until asked for; a search always shows its matches
   function renderExpenses() {
     const today = todayKey();
     const month = today.slice(0, 7);
@@ -2914,6 +2932,12 @@
     const rows = !q ? db.expenses : db.expenses.filter(e =>
       ((e.note || '') + ' ' + (CATS[e.cat] || e.cat) + ' ' + shortDate(e.date) + ' ' + e.amt).toLowerCase().includes(q));
     const ul = $('ledger-full');
+    const fold = $('lg-fold');
+    fold.hidden = !!q || !db.expenses.length;
+    fold.setAttribute('aria-expanded', lgOpen);
+    fold.innerHTML = '<span>' + (lgOpen ? 'Hide entries' : 'Show entries') + '</span><span class="n">' + db.expenses.length + '</span><i></i>';
+    ul.hidden = !fold.hidden && !lgOpen;
+    if (ul.hidden) { ul.innerHTML = ''; return; }
     ul.innerHTML = rows.length ? '' : '<div class="empty">' + (q ? 'Nothing matches “' + esc(lgQuery) + '”.' : 'Nothing logged. Every rupee gets counted.') + '</div>';
     if (q && rows.length) ul.innerHTML = '<div class="tgroup" style="margin-top:0">' + rows.length + ' entries · ' + rupee(rows.reduce((s, e) => s + e.amt, 0)) + '</div>';
     rows.forEach(e => {
@@ -2922,7 +2946,9 @@
       li.innerHTML =
         '<span class="when">' + shortDate(e.date) + '</span>' +
         '<span class="txt">' + esc(e.note || '—') + '</span>' +
-        '<span class="cat">' + e.cat + '</span>' +
+        '<label class="cat pick" title="Change tag">' + esc(e.cat) + '<select aria-label="Tag">' +
+          Object.entries(CATS).map(([v, l]) => '<option value="' + v + '"' + (v === e.cat ? ' selected' : '') + '>' + l + '</option>').join('') +
+        '</select></label>' +
         ((e.shots || []).length
           ? '<button class="shot-thumb" aria-label="View screenshot">' + (e.shots.length > 1 ? '<i>' + e.shots.length + '</i>' : '') + '</button>'
           : '<button class="ghost shot-add" aria-label="Add a screenshot" title="Add a screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg></button>') +
@@ -2937,6 +2963,12 @@
         });
       } else li.querySelector('.shot-add').onclick = () => shotPick(e.id);
       inlineEdit(li.querySelector('.txt'), () => e.note || '', v => { e.note = v; save(); renderExpenses(); }, true);
+      li.querySelector('.cat select').onchange = ev => {
+        // look the entry up again: a sync may have replaced it while the picker was open
+        const x = db.expenses.find(x => x.id === e.id);
+        if (x) { x.cat = ev.target.value; save(); }
+        renderExpenses();
+      };
       li.querySelector('[aria-label="Delete expense"]').onclick = () => {
         db.expenses = db.expenses.filter(x => x.id !== e.id);
         shotPurge(e.shots);
@@ -2946,6 +2978,7 @@
     });
   }
   $('lg-search').addEventListener('input', e => { lgQuery = e.target.value; renderExpenses(); });
+  $('lg-fold').onclick = () => { lgOpen = !lgOpen; renderExpenses(); };
   $('exp-open').onclick = () => showView('ledger');
   function addExpense(p) {
     const amt = parseInt($(p + '-amt').value, 10);
