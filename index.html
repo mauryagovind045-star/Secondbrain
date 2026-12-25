@@ -994,6 +994,8 @@
     font-family:var(--mono); font-size:9.5px; color:var(--faint);
     letter-spacing:.1em; text-transform:uppercase; margin-top:10px;
   }
+  .sync-lock{ margin-top:16px; padding-top:8px; border-top:1px solid var(--line); }
+  .sync-lock summary{ font-size:12.5px; color:var(--muted); cursor:pointer; padding:10px 0; }
   .sync-status.ok{ color:var(--ok); }
   .sync-status.err{ color:var(--red); }
 
@@ -4511,10 +4513,10 @@
     catch (e) {}
   });
 
-  /* ---------- cloud sync (private gist) ---------- */
+  /* ---------- cloud sync (secret gist, locked with a passphrase) ---------- */
   const SYNC_KEY = 'sanctum.sync';
   const GIST_FILE = 'sanctum-vault.json';
-  const GIST_DESC = 'The Sanctum vault — private sync (do not edit)';
+  const GIST_DESC = 'The Sanctum vault — locked sync (do not edit)';
   let sync = null;
   try { sync = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'); } catch (e) {}
   const saveSync = () => localStorage.setItem(SYNC_KEY, JSON.stringify(sync));
@@ -4527,24 +4529,19 @@
     const headers = { 'Authorization': 'Bearer ' + sync.token, 'Accept': 'application/vnd.github+json' };
     if (etag) headers['If-None-Match'] = etag;
     const r = await fetch('https://api.github.com' + path, Object.assign({ cache: 'no-store' }, opts || {}, { headers }));
-    if (!r.ok && r.status !== 304) throw new Error(r.status === 401
+    if (!r.ok && r.status !== 304) throw Object.assign(new Error(r.status === 401
       ? 'Token rejected. Make sure it is a classic token with the gist scope.'
       : r.status === 404 ? 'The cloud vault was not found. Disconnect and connect again.'
-      : 'GitHub replied ' + r.status + '. Try again.');
+      : 'GitHub replied ' + r.status + '. Try again.'), { status: r.status });
     return r;
   }
   const gh = async (path, opts) => (await ghRaw(path, opts)).json();
-  async function connectSync(token) {
+  const vaultGists = async () => (await gh('/gists?per_page=100')).filter(g => g.files && g.files[GIST_FILE])
+    .sort((a, b) => (b.description === GIST_DESC) - (a.description === GIST_DESC) || (a.created_at < b.created_at ? 1 : -1));
+  async function connectSync(token) { // false: no vault in the cloud yet; lockVault() makes one
     sync = { token, two: true, auto: true };
-    const gists = await gh('/gists?per_page=100');
-    const mine = gists.find(g => g.files && g.files[GIST_FILE]);
+    const mine = (await vaultGists())[0];
     if (mine) sync.gistId = mine.id;
-    else {
-      const g = await gh('/gists', { method: 'POST', body: JSON.stringify({
-        description: GIST_DESC, public: false, files: { [GIST_FILE]: { content: cloudText() } }
-      })});
-      sync.gistId = g.id;
-    }
     saveSync();
     return !!mine;
   }
@@ -4568,13 +4565,108 @@
   const kvPut = (k, v) => kv('readwrite', st => st.put(v, k));
 
   const forCloud = v => { const o = Object.assign({}, v); delete o.ui; delete o.fmt; return o; };
-  const cloudText = () => stable(Object.assign(forCloud(db), { fmt: 2 }));
-  async function cloudParse(g) {
+
+  /* The cloud copy is encrypted here, before it leaves. The passphrase is never stored or sent;
+     this device keeps only the key made from it, in a form that can't be read back out. */
+  const PASS_ROUNDS = 600000;
+  const b64 = u => { let t = ''; for (let i = 0; i < u.length; i += 32768) t += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(t); };
+  const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+  async function makeKey(pass, salt, rounds) {
+    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.normalize('NFKC').trim()), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(salt), iterations: rounds }, raw,
+      { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    return { key, salt, rounds };
+  }
+  async function seal(v, k, from) { // v: a vault without its device-only parts
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k.key, new TextEncoder().encode(stable(Object.assign({}, v, { fmt: 2 }))));
+    return JSON.stringify({ sealed: 1, note: 'Encrypted by The Sanctum. Only your passphrase opens it.', salt: k.salt, rounds: k.rounds, from: from || [], iv: b64(iv), data: b64(new Uint8Array(data)) });
+  }
+  const unseal = async (box, k) => JSON.parse(new TextDecoder().decode(
+    await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(box.iv) }, k.key, unb64(box.data))));
+  async function cloudText(v) {
+    if (!sync.locked) return stable(Object.assign({}, v, { fmt: 2 })); // set up before passphrases, not locked yet
+    const k = await kvGet('key');
+    if (!k) throw needPass();
+    return seal(v, k, sync.from);
+  }
+  const needPass = () => Object.assign(new Error('Enter your passphrase to keep syncing.'), { locked: true });
+  async function cloudFile(g) {
     const f = g.files && g.files[GIST_FILE];
     if (!f) throw new Error('No vault file found in the cloud copy.');
-    const data = JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
+    return JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
+  }
+  async function cloudParse(g) {
+    let data = await cloudFile(g);
+    if (data && data.sealed) {
+      const k = await kvGet('key');
+      if (!k || k.salt !== data.salt) throw needPass(); // locked, or its passphrase was changed
+      const from = data.from || [];
+      try { data = await unseal(data, k); } catch (e) { throw new Error('The cloud copy is damaged and could not be opened.'); }
+      sync.locked = true; sync.from = from;
+    } else if (sync.locked) throw new Error('The cloud copy is no longer locked, so nothing was sent. Disconnect and connect again.');
     if (!data || !Array.isArray(data.tasks)) throw new Error('Cloud copy is not a Sanctum vault.');
     return data;
+  }
+  async function unlockVault(pass) {
+    const box = await cloudFile(await gh('/gists/' + sync.gistId));
+    if (box.sealed) {
+      const k = await makeKey(pass, box.salt, box.rounds);
+      try { await unseal(box, k); } catch (e) { throw new Error('That passphrase is not right.'); }
+      await kvPut('key', k);
+    }
+    needKey = false;
+  }
+  /* GitHub keeps every old version of a gist, so locking one in place would leave the past readable.
+     Instead: make a new, locked gist, prove it opens, then delete the old one with its history. */
+  async function lockVault(pass) {
+    readSync();
+    while (syncBusy) await new Promise(r => setTimeout(r, 100));
+    if (sync.gistId && await syncNow(true) === 'wait') throw new Error('Finish what you were typing first, then try again.');
+    while (syncBusy) await new Promise(r => setTimeout(r, 100));
+    syncBusy = true;
+    try {
+      const run = async () => {
+        readSync();
+        const old = sync.gistId;
+        let from = [];
+        if (old) {
+          from = (await gh('/gists/' + old)).history.map(h => h.version);
+          if (from[0] !== sync.ver) throw new Error('Another device just synced. Try again.');
+        }
+        const k = await makeKey(pass, b64(crypto.getRandomValues(new Uint8Array(16))), PASS_ROUNDS);
+        const text = stable(forCloud(db));
+        const g = await gh('/gists', { method: 'POST', body: JSON.stringify({
+          description: GIST_DESC, public: false, files: { [GIST_FILE]: { content: await seal(forCloud(db), k, from) } }
+        })});
+        const back = await unseal(await cloudFile(await gh('/gists/' + g.id)), k);
+        if (stable(forCloud(back)) !== text) throw new Error('The locked copy did not match, so nothing was changed. Try again.');
+        const ver = g.history[0].version;
+        await kvPut('key', k);
+        await kvPut('base', { ver, text });
+        if (old) await kvPut('drop', old);
+        Object.assign(sync, { gistId: g.id, born: g.created_at, ver, seen: [ver], etag: '', locked: true, from });
+        delete sync.moved;
+        saveSync(); needKey = false;
+        await dropOld().catch(() => {}); // tried again on every sync until it works
+      };
+      if (navigator.locks) await navigator.locks.request('sanctum-sync', run); else await run();
+    } finally { syncBusy = false; }
+    syncNow(true).catch(() => {});
+  }
+  async function dropOld() {
+    const old = await kvGet('drop');
+    if (!old || old === sync.gistId) return;
+    try { await ghRaw('/gists/' + old, { method: 'DELETE' }); } catch (e) { if (e.status !== 404) throw e; }
+    await kvPut('drop', null);
+  }
+  async function followMove() { // our gist is gone: another device locked the vault into a new one
+    const next = (await vaultGists()).find(g => g.description === GIST_DESC && g.id !== sync.gistId && !(g.created_at <= sync.born));
+    if (!next) return false;
+    await kvPut('fold', null);
+    Object.assign(sync, { gistId: next.id, born: next.created_at, etag: '', moved: true });
+    saveSync();
+    return true;
   }
 
   /* Don't redraw under the person's hands: an open dialog, note or half-typed field waits. */
@@ -4589,7 +4681,7 @@
   function handsOn() {
     typed.forEach(el => { if (!el.isConnected || el.value === el.defaultValue) typed.delete(el); });
     const a = document.activeElement;
-    return !!(typed.size || (openNoteId && Date.now() - noteAt < 4000) || calDrag || document.querySelector('.scrim') ||
+    return !!(typed.size || (openNoteId && Date.now() - noteAt < 4000) || calDrag || document.querySelector('.scrim:not(.sync-scrim)') ||
       (a && a.matches('input, textarea, select, [contenteditable="true"]') && a.closest(REDRAWN)));
   }
 
@@ -4601,28 +4693,38 @@
     $('np-body').innerHTML = n.rich ? (n.body || '') : esc(n.body || '').replace(/\n/g, '<br>');
   }
 
-  let syncBusy = false, syncAgain = false, syncFailed = false, waitT = null;
+  let syncBusy = false, syncAgain = false, syncFailed = false, needKey = false, waitT = null;
   function syncLabel(t) { $('sync-btn').textContent = '☁ ' + t; }
   function paintSync() {
     if (!syncReady()) syncLabel('Sync');
+    else if (needKey) syncLabel('Enter passphrase');
     else if (!sync.auto) syncLabel('Sync is off');
     else syncLabel(sync.last ? 'Synced ' + sync.last : 'Sync');
   }
   async function syncNow(byHand) {
-    if (!syncReady() || (!sync.auto && !byHand)) return;
+    if (!syncReady() || ((!sync.auto || needKey) && !byHand)) return;
     if (syncBusy) { syncAgain = true; return; }
     if (navigator.onLine === false) { syncLabel('Offline'); return; }
     syncBusy = true; syncAgain = false;
     clearTimeout(waitT);
     try {
       let out = 'done';
-      const run = async () => { out = await syncOnce(); };
+      const run = async () => {
+        try { out = await syncOnce(); }
+        catch (e) { if (e.status !== 404 || !await followMove()) throw e; out = await syncOnce(); }
+      };
       if (navigator.locks) await navigator.locks.request('sanctum-sync', run); else await run();
       if (out === 'wait') { syncLabel('Syncs after you finish editing'); waitT = setTimeout(syncNow, 3000); return out; }
       if (sync) { sync.last = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }); saveSync(); }
       syncFailed = false; paintSync();
       return out;
     } catch (e) {
+      if (e.locked) {
+        if (!needKey && !byHand) toast('Your synced copy is locked. Open Sync and enter the passphrase');
+        needKey = true; paintSync();
+        if (byHand) throw e;
+        return;
+      }
       const offline = e instanceof TypeError; // fetch could not reach GitHub
       syncLabel(offline ? 'Offline' : 'Sync problem');
       if (!offline && !syncFailed && !byHand) toast('Sync problem: ' + e.message);
@@ -4638,13 +4740,14 @@
     if (!f) return;
     const path = '/gists/' + sync.gistId;
     const [theirs, head] = (await Promise.all([gh(path + '/' + f.below).then(cloudParse), gh(path).then(cloudParse)])).map(forCloud);
-    const both = Object.assign(forCloud(mergeVault(f.base ? JSON.parse(f.base) : null, head, theirs)), { fmt: 2 });
-    await gh(path, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: stable(both) } } }) });
+    const both = forCloud(mergeVault(f.base ? JSON.parse(f.base) : null, head, theirs));
+    await gh(path, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: await cloudText(both) } } }) });
     await kvPut('fold', null);
   }
   async function syncOnce() {
     readSync();
     if (!syncReady()) return 'done';
+    await dropOld().catch(() => {});
     await foldIn();
     if (localStorage.getItem(KEY) !== lastLS && lastLS !== null) {
       if (handsOn()) return 'wait';
@@ -4659,9 +4762,13 @@
     if (res.status !== 304) {
       const g = await res.json();
       ver = g.history[0].version;
+      sync.born = g.created_at;
       if (ver !== known) {
         if (known && seen.includes(ver)) return 'done'; // GitHub answered with an older copy than we already have
         remote = await cloudParse(g);
+        // moved to a new gist: our agreed copy only counts if the new one grew out of it
+        if (sync.moved && !(sync.from || []).includes(known)) base = null;
+        delete sync.moved;
       }
       sync.etag = res.headers.get('etag') || '';
     }
@@ -4687,7 +4794,7 @@
     const mine = stable(forCloud(db));
     if (mine === base) return 'done';
 
-    const body = JSON.stringify({ files: { [GIST_FILE]: { content: cloudText() } } });
+    const body = JSON.stringify({ files: { [GIST_FILE]: { content: await cloudText(JSON.parse(mine)) } } });
     await kvPut('pending', mine);
     const prev = sync.ver, after = await gh('/gists/' + sync.gistId, { method: 'PATCH', body, keepalive: body.length < 60000 });
     const now = after.history[0].version, below = after.history[1] && after.history[1].version;
@@ -4714,67 +4821,114 @@
   setInterval(() => { if (!document.hidden) syncNow(); }, 20000);
   window.addEventListener('storage', e => {
     if (e.key === KEY && !handsOn()) { try { if (takeOtherTab()) renderAll(); } catch (err) {} }
-    if (e.key === SYNC_KEY) { readSync(); paintSync(); }
+    if (e.key === SYNC_KEY) { readSync(); needKey = false; paintSync(); }
   });
   setTimeout(() => { paintSync(); syncNow(); }, 0);
 
   function openSyncModal() {
     const scrim = document.createElement('div');
-    scrim.className = 'scrim';
-    const connected = sync && sync.token && sync.gistId;
+    scrim.className = 'scrim sync-scrim';
+    const state = !(sync && sync.token) ? 'connect' : !sync.gistId ? 'create' : needKey ? 'unlock' : 'on';
+    const passForm = btn =>
+      '<label class="f-label" for="sy-pass">New passphrase</label><input id="sy-pass" type="password" autocomplete="new-password" placeholder="Four or more random words">' +
+      '<label class="f-label" for="sy-pass2">Type it again</label><input id="sy-pass2" type="password" autocomplete="new-password">' +
+      '<div class="sync-note">Write it down somewhere safe. It is not stored anywhere, so nobody can recover it for you.</div>' +
+      '<div class="modal-actions"><button class="primary" id="sy-lock">' + btn + '</button></div>';
+    const off = '<button id="sy-off" class="ghost" style="font-size:12px">Disconnect this device</button>';
+    const status0 = t => '<div class="sync-status" id="sy-status" role="status">' + t + '</div>';
     scrim.innerHTML =
-      '<div class="modal"><div class="modal-body">' +
+      '<div class="modal" role="dialog" aria-label="Cloud sync"><div class="modal-body">' +
         '<label class="f-label">Cloud sync</label>' +
-        (connected
+        (state === 'on'
           ? '<div class="sync-note">Your devices keep each other up to date. Changes go up a few seconds after you make them, and arrive on your other devices within about 20 seconds while Sanctum is open there. Ledger screenshots stay on this device; move them with Export / Import vault.</div>' +
-            '<div class="sync-status" id="sy-status">' + (sync.last ? 'Last synced ' + sync.last : 'Connected') + '</div>' +
+            status0(sync.last ? 'Last synced ' + sync.last : 'Connected') +
             '<div class="modal-actions"><button class="primary" id="sy-now">Sync now</button></div>' +
             '<label class="sync-note" style="display:flex;gap:9px;align-items:center;cursor:pointer;margin-top:14px">' +
               '<input type="checkbox" id="sy-auto" style="width:auto;min-height:0;accent-color:var(--red)"' + (sync.auto ? ' checked' : '') + '>Sync automatically on this device</label>' +
-            '<div class="modal-actions" style="flex-wrap:wrap">' +
-              '<button id="sy-undo" hidden></button>' +
-              '<button id="sy-off" class="ghost" style="font-size:12px">Disconnect this device</button>' +
-            '</div>'
-          : '<div class="sync-note">Sync keeps every device\'s vault identical through a <b>secret GitHub Gist</b> only your account can see. One-time setup:<br><br>' +
+            '<div class="sync-lock">' +
+              (sync.locked
+                ? '<div class="sync-note"><b>Locked.</b> The copy on GitHub is encrypted and only opens with your passphrase.<span id="sy-left"></span></div>' +
+                  '<details><summary>Change passphrase</summary><div class="sync-note">Your other devices will ask for the new one.</div>' + passForm('Change it') + '</details>'
+                : '<div class="sync-note"><b>Not locked yet.</b> Anyone who gets the link to your synced copy could read it. Set a passphrase to encrypt it. You type it once on each device. The unlocked copy on GitHub is then deleted for good, with its history.</div>' + passForm('Lock it')) +
+            '</div>' +
+            '<div class="modal-actions" style="flex-wrap:wrap"><button id="sy-undo" hidden></button>' + off + '</div>'
+          : state === 'unlock'
+          ? '<div class="sync-note">Your synced copy is locked. Enter the passphrase you chose, once on this device.</div>' +
+            '<label class="f-label" for="sy-pass">Passphrase</label><input id="sy-pass" type="password" autocomplete="current-password">' +
+            status0('') +
+            '<div class="modal-actions"><button class="primary" id="sy-unlock">Unlock</button><span class="grow"></span>' + off + '</div>' +
+            '<div class="sync-note">Forgot it? On a device that still syncs, open Sync and choose Change passphrase.</div>'
+          : state === 'create'
+          ? '<div class="sync-note">No synced copy exists yet. Choose a passphrase and this device will create one, encrypted.</div>' +
+            passForm('Create it') + status0('') + '<div class="modal-actions">' + off + '</div>'
+          : '<div class="sync-note">Sync keeps every device\'s vault identical through a <b>secret GitHub Gist</b>, encrypted with a passphrase only you know. One-time setup:<br><br>' +
             '1. Open <a href="https://github.com/settings/tokens/new?scopes=gist&description=Sanctum+Sync" target="_blank" rel="noopener">github.com/settings/tokens/new</a> (already pre-filled) → set expiry to No expiration → Generate token.<br>' +
             '2. Copy the token and paste it below. It is stored on this device only.</div>' +
-            '<label class="f-label">Token</label>' +
+            '<label class="f-label" for="sy-token">Token</label>' +
             '<input id="sy-token" type="password" placeholder="ghp_…">' +
-            '<div class="sync-status" id="sy-status"></div>' +
+            status0('') +
             '<div class="modal-actions"><button class="primary" id="sy-connect">Connect</button></div>') +
         '<div class="modal-actions"><span class="grow"></span><button id="sy-close">Close</button></div>' +
       '</div></div>';
     document.body.appendChild(scrim);
-    const status = (m, cls) => { const el = scrim.querySelector('#sy-status'); el.textContent = m; el.className = 'sync-status' + (cls ? ' ' + cls : ''); };
+    const q = id => scrim.querySelector('#' + id);
+    const status = (m, cls) => { const el = q('sy-status'); el.textContent = m; el.className = 'sync-status' + (cls ? ' ' + cls : ''); el.scrollIntoView({ block: 'nearest' }); };
     const close = () => scrim.remove();
-    scrim.querySelector('#sy-close').onclick = close;
+    const again = () => { if (scrim.isConnected) { close(); openSyncModal(); } };
+    q('sy-close').onclick = close;
     scrim.addEventListener('click', e => { if (e.target === scrim) close(); });
-
-    if (!connected) {
-      scrim.querySelector('#sy-connect').onclick = async () => {
-        const tok = scrim.querySelector('#sy-token').value.trim();
-        if (!tok) { status('PASTE THE TOKEN FIRST', 'err'); return; }
-        status('CONNECTING…');
-        try {
-          const found = await connectSync(tok);
-          status(found ? 'Connected. Combining this device with the cloud…' : 'Connected. Cloud vault created from this device.', 'ok');
-          setTimeout(() => { close(); syncNow(); }, 1400);
-        } catch (err) { sync = null; status(err.message.toUpperCase(), 'err'); }
+    const act = (id, run) => { // one press at a time; Enter in a field presses the button
+      const b = q(id); if (!b) return;
+      b.onclick = async () => {
+        if (b.disabled) return;
+        b.disabled = true;
+        try { await run(); }
+        catch (err) { status(err instanceof TypeError ? 'Could not reach GitHub. Check your connection.' : err.message, 'err'); }
+        b.disabled = false;
       };
-      return;
-    }
-    scrim.querySelector('#sy-now').onclick = async () => {
-      close(); // an open dialog would hold back incoming changes
-      try { const out = await syncNow(true); toast(out === 'wait' ? 'Will sync when you finish editing' : 'Synced', 'ok'); }
-      catch (err) { toast(err.message); }
+      scrim.querySelectorAll('input[type="password"]').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') b.click(); }));
     };
-    scrim.querySelector('#sy-auto').onchange = e => {
+
+    act('sy-connect', async () => {
+      const tok = q('sy-token').value.trim();
+      if (!tok) { status('Paste the token first', 'err'); return; }
+      status('Connecting…');
+      try {
+        if (await connectSync(tok)) await syncNow(true);
+        close(); if (sync.gistId) toast('Connected and synced', 'ok'); else openSyncModal();
+      } catch (err) {
+        if (err.locked) { again(); return; }
+        sync = null; localStorage.removeItem(SYNC_KEY); throw err;
+      }
+    });
+    act('sy-lock', async () => {
+      const a = q('sy-pass').value.trim();
+      if (a.length < 12) { status('Use at least 12 characters', 'err'); return; }
+      if (a !== q('sy-pass2').value.trim()) { status('The two do not match', 'err'); return; }
+      status('Locking…');
+      await lockVault(a);
+      again(); toast('Locked. Enter the passphrase on your other devices', 'ok');
+    });
+    act('sy-unlock', async () => {
+      if (!q('sy-pass').value.trim()) { status('Enter the passphrase first', 'err'); return; }
+      status('Unlocking…');
+      await unlockVault(q('sy-pass').value);
+      await syncNow(true);
+      close(); toast('Unlocked and synced', 'ok');
+    });
+    act('sy-now', async () => {
+      status('Syncing…');
+      try { const out = await syncNow(true); close(); toast(out === 'wait' ? 'Will sync when you finish editing' : 'Synced', 'ok'); }
+      catch (err) { if (err.locked) again(); else throw err; }
+    });
+    if (q('sy-auto')) q('sy-auto').onchange = e => {
       readSync(); if (!sync) return;
       sync.auto = e.target.checked; saveSync(); paintSync();
       status(sync.auto ? 'Automatic sync is on' : 'Automatic sync is off', 'ok');
     };
-    kvGet('before').then(old => { // safety net for the first merge on this device
-      const u = scrim.querySelector('#sy-undo');
+    if (q('sy-left')) kvGet('drop').then(d => { if (d) q('sy-left').textContent = ' The older copy is still on GitHub; deleting it will be tried again at the next sync.'; }).catch(() => {});
+    if (state === 'on') kvGet('before').then(old => { // safety net for the first merge on this device
+      const u = q('sy-undo');
       if (!old || !u) return;
       u.hidden = false; u.style.whiteSpace = 'normal';
       u.textContent = 'Go back to before first sync, ' + new Date(old.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -4783,9 +4937,9 @@
         db = Object.assign({}, db, JSON.parse(old.text)); save(); renderAll(); close(); toast('Restored the earlier copy', 'ok');
       };
     }).catch(() => {});
-    scrim.querySelector('#sy-off').onclick = () => {
-      sync = null; localStorage.removeItem(SYNC_KEY); paintSync();
-      kvPut('fold', null).catch(() => {});
+    if (q('sy-off')) q('sy-off').onclick = () => {
+      sync = null; needKey = false; localStorage.removeItem(SYNC_KEY); paintSync();
+      ['fold', 'key'].forEach(k => kvPut(k, null).catch(() => {}));
       close(); openSyncModal();
     };
   }
