@@ -1221,6 +1221,11 @@
     .front-stats .sep{ margin:0 6px; }
   }
 
+  @supports (-webkit-touch-callout:none){
+    input[type="date"][data-empty]:invalid{ box-shadow:none; }
+    input[type="date"][data-empty]:invalid::before{ content:attr(data-empty); color:var(--faint); }
+  }
+
   /* ---------- phone ---------- */
   @media (max-width:720px){
     :root{ --bar:calc(60px + env(safe-area-inset-bottom)); }
@@ -1262,6 +1267,10 @@
     select{ font-family:var(--body); }
     input[type="date"], input[type="time"]{ -webkit-appearance:none; appearance:none; min-width:0; }
     input::-webkit-date-and-time-value{ text-align:left; }
+    select{
+      -webkit-appearance:none; appearance:none; padding-right:30px;
+      background:var(--bg-deep) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%238b929c' stroke-width='1.6'%3E%3Cpath d='M1 1.500l5 5 5-5'/%3E%3C/svg%3E") right 12px center / 11px no-repeat;
+    }
     button.primary, .row > button:not(.ghost){ min-height:44px; font-size:12.5px; letter-spacing:.14em; }
     .row{ flex-wrap:wrap; }
     .row > input, .row > textarea{ flex:1 1 130px !important; min-width:0 !important; max-width:none !important; width:auto; }
@@ -1523,7 +1532,7 @@
             <input id="task-input" placeholder="New mission…" aria-label="New task">
           </div>
           <div class="row">
-            <input id="task-due" type="date" aria-label="Due date" title="Due date (optional)" style="max-width:135px">
+            <input id="task-due" type="date" required aria-required="false" data-empty="Due date" aria-label="Due date" title="Due date (optional)" style="max-width:135px">
             <select id="task-sphere" aria-label="Task sphere">
               <option value="work">WORK</option>
               <option value="life">LIFE</option>
@@ -1577,7 +1586,7 @@
             <input id="exp-note" placeholder="What was it for?" aria-label="Expense note">
           </div>
           <div class="row">
-            <input id="exp-date" type="date" aria-label="Expense date" title="Date (leave empty for today)" style="max-width:135px">
+            <input id="exp-date" type="date" required aria-required="false" data-empty="Today" aria-label="Expense date" title="Date (leave empty for today)" style="max-width:135px">
             <select id="exp-cat" class="cat-select" aria-label="Category"></select>
             <button class="primary" id="exp-add" style="flex:1">Log it</button>
           </div>
@@ -1599,7 +1608,7 @@
         <input id="pt-input" placeholder="New mission…" aria-label="New task">
       </div>
       <div class="row">
-        <input id="pt-due" type="date" aria-label="Due date" style="max-width:140px">
+        <input id="pt-due" type="date" required aria-required="false" data-empty="Due date" aria-label="Due date" style="max-width:140px">
         <select id="pt-prio" aria-label="Priority">
           <option value="med">MED</option>
           <option value="high">HIGH</option>
@@ -1653,7 +1662,7 @@
       <div class="row" style="flex-wrap:wrap; margin-bottom:14px">
         <input id="lg-amt" type="number" min="0" placeholder="₹" aria-label="Amount" style="max-width:110px">
         <input id="lg-note" placeholder="What was it for?" aria-label="Expense note" style="flex:1; min-width:180px">
-        <input id="lg-date" type="date" aria-label="Expense date" title="Date (leave empty for today)" style="max-width:140px">
+        <input id="lg-date" type="date" required aria-required="false" data-empty="Today" aria-label="Expense date" title="Date (leave empty for today)" style="max-width:140px">
         <select id="lg-cat" class="cat-select" aria-label="Category"></select>
         <button class="primary" id="lg-add">Log it</button>
       </div>
@@ -1681,7 +1690,7 @@
         <input id="cr-amt" type="number" min="0" placeholder="₹" aria-label="Credit amount" style="max-width:110px">
         <input id="cr-who" placeholder="Given to whom?" aria-label="Given to" style="max-width:180px">
         <input id="cr-note" placeholder="For what? (optional)" aria-label="Credit note" style="flex:1; min-width:140px">
-        <input id="cr-date" type="date" aria-label="Credit date" title="Date (leave empty for today)" style="max-width:140px">
+        <input id="cr-date" type="date" required aria-required="false" data-empty="Today" aria-label="Credit date" title="Date (leave empty for today)" style="max-width:140px">
         <button class="primary" id="cr-add">Given</button>
       </div>
       <div class="exp-sum" id="credit-sum" hidden></div>
@@ -4167,17 +4176,17 @@
   }
 
   /* ---------- toasts + undo for every delete ---------- */
-  function toast(msg, kind, undo) {
+  function toast(msg, kind, undo, label, ms) {
     let box = document.querySelector('.toasts');
     if (!box) { box = document.createElement('div'); box.className = 'toasts'; document.body.appendChild(box); }
     const t = document.createElement('div');
     t.className = 'toast' + (kind ? ' ' + kind : '');
     t.setAttribute('role', 'status');
-    t.innerHTML = '<span>' + esc(msg) + '</span>' + (undo ? '<button>Undo</button>' : '');
+    t.innerHTML = '<span>' + esc(msg) + '</span>' + (undo ? '<button>' + (label || 'Undo') + '</button>' : '');
     box.appendChild(t);
     const kill = () => t.remove();
     if (undo) t.querySelector('button').onclick = () => { undo(); kill(); };
-    setTimeout(kill, undo ? 7000 : 2600);
+    setTimeout(kill, ms || (undo ? 7000 : 2600));
     while (box.children.length > 3) box.firstChild.remove();
   }
   document.addEventListener('click', e => {
@@ -4422,6 +4431,22 @@
   if ('serviceWorker' in navigator && /^https:|^http:\/\/(localhost|127\.0\.0\.1)/.test(location.href)) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
+
+  /* a home-screen app is resumed, not reloaded, so ask whether a newer version is out */
+  let updAt = 0, updSeen = '';
+  async function checkUpdate() {
+    if (document.hidden || Date.now() - updAt < 60000) return;
+    updAt = Date.now();
+    try {
+      const r = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' });
+      const live = r.ok && r.headers.get('last-modified');
+      if (!live || live === updSeen || Date.parse(live) <= Date.parse(document.lastModified) + 1000) return;
+      updSeen = live;
+      toast('A new version is ready', 'ok', () => location.reload(), 'Refresh', 30000);
+    } catch (e) { /* offline */ }
+  }
+  document.addEventListener('visibilitychange', checkUpdate);
+  setTimeout(checkUpdate, 3000);
 
   function renderAll() {
     renderTasks(); renderTasksPage(); renderInbox(); renderHabits(); renderGoals(); renderVow(); renderYear(); renderExpenses(); renderCredits(); renderDreams(); renderCal(); renderLibrary(); renderJournal(); renderStats(); renderBrief();

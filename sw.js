@@ -1,6 +1,6 @@
 // The Sanctum — offline shell. Network first, so a new deploy always wins;
 // the cached copy is only used when there is no connection.
-const CACHE = 'sanctum-shell-v1';
+const CACHE = 'sanctum-shell-v2';
 const SHELL = ['./', './index.html', './banner.jpg', './icon.svg', './manifest.webmanifest'];
 
 self.addEventListener('install', e => {
@@ -14,8 +14,10 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return; // GitHub API, fonts: straight to network
+  // GitHub Pages lets browsers reuse a page for 10 minutes; always check for a newer one
+  const fresh = e.request.mode === 'navigate' ? fetch(e.request.url, { cache: 'no-cache' }) : fetch(e.request);
   e.respondWith(
-    fetch(e.request)
+    fresh
       .then(res => {
         if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
         return res;
