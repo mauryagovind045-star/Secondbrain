@@ -1,7 +1,7 @@
 // The Sanctum — offline shell. Network first, so a new deploy always wins;
 // the cached copy is only used when there is no connection.
-const CACHE = 'sanctum-shell-v2';
-const SHELL = ['./', './index.html', './banner.jpg', './icon.svg', './manifest.webmanifest'];
+const CACHE = 'sanctum-shell-v3';
+const SHELL = ['./', './index.html', './banner.jpg', './icon.svg', './icon-180.png', './manifest.webmanifest'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
