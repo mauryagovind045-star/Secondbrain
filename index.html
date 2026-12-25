@@ -1059,6 +1059,46 @@
   .catbar b{ font-family:var(--mono); font-size:10px; font-weight:400; color:var(--text); }
   @media (max-width:720px){ .lg-insights{ grid-template-columns:1fr; } }
 
+  /* ---------- ledger screenshots ---------- */
+  .shot-bar{ display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin:-6px 0 14px; }
+  .shot-bar button.add{ font-size:10px; padding:7px 12px; }
+  .shot-bar .tip{ font-size:12px; color:var(--faint); }
+  .shot-pending{ display:flex; flex-direction:column; gap:10px; flex-basis:100%; }
+  .shot-pending:empty{ display:none; }
+  .shot-card{
+    display:flex; gap:14px; padding:14px; background:var(--panel);
+    border:1px solid var(--line); border-left:3px solid var(--red); border-radius:3px;
+  }
+  .shot-card > img{ flex:none; width:66px; height:104px; object-fit:cover; object-position:top; border:1px solid var(--line); border-radius:3px; }
+  .shot-card .sc-main{ flex:1; min-width:0; }
+  .shot-card .sc-main .row{ flex-wrap:wrap; }
+  .shot-card .amt{ flex:0 1 130px; width:auto; font-family:var(--mono); font-size:17px; font-weight:500; }
+  .shot-card .note{ flex:1 1 150px; width:auto; }
+  .shot-card .date{ flex:0 1 145px; width:auto; }
+  .shot-card .sc-msg{ font-size:12.5px; color:var(--muted); margin:9px 0 8px; }
+  .shot-card .sc-msg.warn{ color:var(--gold); }
+  .shot-card .sc-tags{ display:flex; flex-wrap:wrap; gap:6px; }
+  .shot-card .sc-tags button{ font-size:10px; padding:7px 11px; letter-spacing:.1em; }
+  .shot-card .sc-tags button:hover{ border-color:var(--red); color:var(--text); }
+  .shot-card.reading .amt{ opacity:.5; }
+  #view-ledger.dropping .ledger-wrap{ outline:2px dashed var(--red); outline-offset:12px; }
+  .shot-thumb{
+    position:relative; flex:none; width:30px; height:38px; padding:0; letter-spacing:0;
+    border-radius:2px; background:var(--bg-deep) center top / cover no-repeat; font-size:12px;
+  }
+  .shot-thumb:hover{ border-color:var(--red); }
+  .shot-thumb i{
+    position:absolute; right:-5px; bottom:-5px; min-width:15px; padding:0 3px;
+    background:var(--red-dim); color:#fff; border-radius:8px;
+    font:500 9px/15px var(--mono); text-align:center;
+  }
+  .shot-add svg{ display:block; width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.7; }
+  .shot-view{ width:min(520px,100%); max-height:94vh; display:flex; flex-direction:column; }
+  .shot-view .sv-img{ flex:1; min-height:120px; overflow:auto; background:var(--bg-deep); text-align:center; }
+  .shot-view .sv-img img{ display:block; max-width:100%; max-height:74vh; margin:0 auto; }
+  .shot-view .sv-foot{ padding:12px 16px 14px; border-top:1px solid var(--line-soft); }
+  .shot-view .modal-actions{ margin-top:10px; flex-wrap:wrap; }
+
   /* ---------- inline edit ---------- */
   .editable{ cursor:text; }
   .inline-edit{
@@ -1423,6 +1463,12 @@
         <input id="lg-date" type="date" aria-label="Expense date" title="Date (leave empty for today)" style="max-width:140px">
         <select id="lg-cat" class="cat-select" aria-label="Category"></select>
         <button class="primary" id="lg-add">Log it</button>
+      </div>
+      <div class="shot-bar">
+        <button class="add" id="lg-shot">+ Screenshot</button>
+        <span class="tip">or paste / drop it here — the amount is read for you, you pick the tag</span>
+        <input type="file" id="lg-shot-file" accept="image/*" multiple hidden>
+        <div class="shot-pending" id="lg-shots"></div>
       </div>
       <div class="exp-sum" id="ledger-sum"></div>
       <div class="budget" id="ledger-budget"></div>
@@ -2257,11 +2303,23 @@
         '<span class="when">' + shortDate(e.date) + '</span>' +
         '<span class="txt">' + esc(e.note || '—') + '</span>' +
         '<span class="cat">' + e.cat + '</span>' +
+        ((e.shots || []).length
+          ? '<button class="shot-thumb" aria-label="View screenshot">' + (e.shots.length > 1 ? '<i>' + e.shots.length + '</i>' : '') + '</button>'
+          : '<button class="ghost shot-add" aria-label="Add a screenshot" title="Add a screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg></button>') +
         '<span class="amt">' + rupee(e.amt) + '</span>' +
         '<button class="ghost" aria-label="Delete expense">✕</button>';
+      const th = li.querySelector('.shot-thumb');
+      if (th) {
+        th.onclick = () => openShots(e.id, 0);
+        shotUrl(e.shots[0]).then(u => {
+          if (u) th.style.backgroundImage = 'url(' + u + ')';
+          else { th.insertAdjacentText('afterbegin', '?'); th.title = 'Stored on another device'; }
+        });
+      } else li.querySelector('.shot-add').onclick = () => shotPick(e.id);
       inlineEdit(li.querySelector('.txt'), () => e.note || '', v => { e.note = v; save(); renderExpenses(); }, true);
-      li.querySelector('.ghost').onclick = () => {
+      li.querySelector('[aria-label="Delete expense"]').onclick = () => {
         db.expenses = db.expenses.filter(x => x.id !== e.id);
+        shotPurge(e.shots);
         save(); renderExpenses();
       };
       ul.appendChild(li);
@@ -2271,7 +2329,7 @@
   $('exp-open').onclick = () => showView('ledger');
   function addExpense(p) {
     const amt = parseInt($(p + '-amt').value, 10);
-    if (isNaN(amt) || amt <= 0) return;
+    if (isNaN(amt) || amt <= 0) { $(p + '-amt').focus(); return; }
     db.expenses.unshift({ id: uid(), amt, note: $(p + '-note').value.trim(), cat: $(p + '-cat').value, date: $(p + '-date').value || todayKey() });
     db.expenses.sort((a, b) => b.date.localeCompare(a.date));
     $(p + '-amt').value = ''; $(p + '-note').value = ''; $(p + '-date').value = '';
@@ -2282,6 +2340,382 @@
     $(p + '-note').addEventListener('keydown', e => { if (e.key === 'Enter') addExpense(p); });
     $(p + '-amt').addEventListener('keydown', e => { if (e.key === 'Enter') addExpense(p); });
   });
+
+  /* ---------- ledger screenshots ----------
+     Images live in IndexedDB, not in db: localStorage holds only ~5 MB, and a few
+     dozen receipts would fill it and stop everything else from saving.
+     Each expense keeps just the ids, in e.shots. */
+  let shotDB = null;
+  const shotUrls = new Map();
+  let shotPending = []; // cards waiting for a tag: { id, blob, url, state, amt, note, date, warn }
+  let shotTarget = null; // expense id when adding to an existing entry
+  function shotStore(mode, run) {
+    shotDB = shotDB || new Promise((ok, no) => {
+      const r = indexedDB.open('sanctum-shots', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('shots');
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => { shotDB = null; no(r.error); };
+    });
+    return shotDB.then(d => new Promise((ok, no) => {
+      const tx = d.transaction('shots', mode), req = run(tx.objectStore('shots'));
+      tx.oncomplete = () => ok(req && req.result);
+      tx.onerror = tx.onabort = () => no(tx.error);
+    }));
+  }
+  async function shotSave(blobs) {
+    const ids = blobs.map(() => uid());
+    await shotStore('readwrite', st => { blobs.forEach((b, i) => st.put(b, ids[i])); });
+    return ids;
+  }
+  async function shotUrl(id) {
+    if (shotUrls.has(id)) return shotUrls.get(id);
+    const b = await shotStore('readonly', st => st.get(id)).catch(() => null);
+    if (!b) return null;
+    if (!shotUrls.has(id)) shotUrls.set(id, URL.createObjectURL(b));
+    return shotUrls.get(id);
+  }
+  function shotPurge(ids) { // wait out the Undo toast, then drop images nothing points to
+    if (!ids || !ids.length) return;
+    setTimeout(() => {
+      const used = new Set(db.expenses.flatMap(e => e.shots || []));
+      const gone = ids.filter(id => !used.has(id));
+      if (!gone.length) return;
+      shotStore('readwrite', st => { gone.forEach(id => st.delete(id)); }).catch(() => {});
+      gone.forEach(id => { URL.revokeObjectURL(shotUrls.get(id)); shotUrls.delete(id); });
+    }, 9000);
+  }
+  function shotShrink(file) { // keep text readable, keep files small
+    return new Promise((ok, no) => {
+      const url = URL.createObjectURL(file), img = new Image();
+      img.onerror = () => { URL.revokeObjectURL(url); no(new Error('not an image')); };
+      img.onload = () => {
+        const k = Math.min(1, 1000 / img.width, 2400 / img.height);
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+        const x = c.getContext('2d');
+        x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(b => b ? ok(b) : no(new Error('encode failed')), 'image/jpeg', 0.8);
+      };
+      img.src = url;
+    });
+  }
+  async function shotAdd(files, expId) {
+    const blobs = [];
+    for (const f of files) {
+      if (!/^image\//.test(f.type)) continue;
+      try { blobs.push(await shotShrink(f)); } catch (e) { /* counted below */ }
+    }
+    if (!blobs.length) { toast('That file could not be read as an image'); return; }
+    if (!expId) {
+      blobs.forEach(blob => {
+        const c = { id: uid(), blob, url: URL.createObjectURL(blob), state: 'reading', amt: '', note: '', date: todayKey(), warn: '' };
+        shotPending.push(c); shotCard(c); shotRead(c);
+      });
+      return;
+    }
+    try {
+      const ids = await shotSave(blobs);
+      const e = db.expenses.find(x => x.id === expId);
+      if (!e) return;
+      e.shots = [...(e.shots || []), ...ids];
+      save(); renderExpenses(); toast(ids.length > 1 ? ids.length + ' screenshots added' : 'Screenshot added', 'ok');
+    } catch (err) { toast('Could not store the screenshot'); }
+  }
+  /* one card per screenshot: the amount fills itself in, a tap on a tag logs it */
+  function shotCard(c) {
+    const el = document.createElement('div');
+    el.className = 'shot-card reading';
+    el.innerHTML = '<img src="' + c.url + '" alt="Screenshot being added"><div class="sc-main"><div class="row">' +
+      '<input class="amt" type="number" min="0" placeholder="₹" aria-label="Amount">' +
+      '<input class="note" placeholder="What was it for?" aria-label="Expense note">' +
+      '<input class="date" type="date" aria-label="Expense date" value="' + c.date + '">' +
+      '<button class="ghost" aria-label="Remove screenshot">✕</button></div>' +
+      '<div class="sc-msg" role="status">Reading the amount… the first one takes a little longer.</div>' +
+      '<div class="sc-tags">' + Object.entries(CATS).map(([v, l]) => '<button data-c="' + v + '">' + l + '</button>').join('') + '</div></div>';
+    $('lg-shots').appendChild(el);
+    const q = k => el.querySelector(k);
+    c.touched = {};
+    ['amt', 'note', 'date'].forEach(k => q('.' + k).addEventListener('input', () => { c.touched[k] = true; }));
+    const drop = () => { shotPending = shotPending.filter(x => x !== c); URL.revokeObjectURL(c.url); el.remove(); };
+    c.paint = () => {
+      el.classList.remove('reading');
+      ['amt', 'note', 'date'].forEach(k => { if (!c.touched[k] && c[k]) q('.' + k).value = c[k]; }); // never overwrite typing
+      const m = q('.sc-msg');
+      m.classList.toggle('warn', !c.amt || !!c.warn);
+      m.textContent = (c.warn ? c.warn + ' ' : '') + (c.amt ? 'Check the amount, then tap a tag to log it.' : 'Couldn’t read the amount. Type it in, then tap a tag.');
+      if (!c.amt && !c.touched.amt) q('.amt').focus();
+    };
+    q('.ghost').onclick = drop;
+    let busy = false;
+    el.querySelectorAll('.sc-tags button').forEach(b => {
+      b.onclick = async () => {
+        const amt = Math.round(parseFloat(q('.amt').value));
+        if (!(amt > 0)) { q('.amt').focus(); return; }
+        if (busy) return; busy = true;
+        let shots;
+        try { shots = await shotSave([c.blob]); }
+        catch (e) { busy = false; toast('Could not store the screenshot. Entry not logged.'); return; }
+        const rec = { id: uid(), amt, note: q('.note').value.trim(), cat: b.dataset.c, date: q('.date').value || todayKey(), shots };
+        db.expenses.unshift(rec);
+        db.expenses.sort((x, y) => y.date.localeCompare(x.date));
+        drop(); save(); renderExpenses();
+        toast('Logged ' + rupee(amt) + ' · ' + CATS[rec.cat].toLowerCase(), 'ok', () => {
+          db.expenses = db.expenses.filter(x => x.id !== rec.id); shotPurge(shots); save(); renderExpenses();
+        });
+      };
+    });
+  }
+
+  /* ---------- reading the amount (OCR, on this device) ----------
+     Tesseract is fetched the first time a screenshot is added. The image itself
+     is never uploaded: recognition runs in a worker inside this browser. */
+  const OCR = 'https://cdn.jsdelivr.net/npm/';
+  let ocrReady = null, ocrQueue = Promise.resolve();
+  function ocrWorker() {
+    ocrReady = ocrReady || new Promise((ok, no) => {
+      const s = document.createElement('script');
+      s.src = OCR + 'tesseract.js@5.1.1/dist/tesseract.min.js';
+      s.integrity = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F'; s.crossOrigin = 'anonymous';
+      s.onload = ok; s.onerror = () => no(new Error('offline'));
+      document.head.appendChild(s);
+    }).then(() => Tesseract.createWorker('eng', 1, {
+      workerPath: OCR + 'tesseract.js@5.1.1/dist/worker.min.js',
+      corePath: OCR + 'tesseract.js-core@5.1.1',
+      langPath: OCR + '@tesseract.js-data/eng@1.0.0/4.0.0_best_int'
+    }));
+    ocrReady.catch(() => { ocrReady = null; }); // let the next one retry
+    return ocrReady;
+  }
+  function ocrPrep(url) { // grey, dark-on-light, and big enough to read
+    return new Promise((ok, no) => {
+      const img = new Image();
+      img.onerror = no;
+      img.onload = () => {
+        const k = Math.min(2, Math.max(1, 1000 / img.width)), c = document.createElement('canvas');
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        const x = c.getContext('2d'); x.drawImage(img, 0, 0, c.width, c.height);
+        const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+        let sum = 0;
+        for (let i = 0; i < p.length; i += 4) { p[i] = p[i + 1] = p[i + 2] = p[i] * .3 + p[i + 1] * .59 + p[i + 2] * .11; sum += p[i]; }
+        if (sum / (p.length / 4) < 110) for (let i = 0; i < p.length; i += 4) p[i] = p[i + 1] = p[i + 2] = 255 - p[i];
+        x.putImageData(d, 0, 0); ok(c);
+      };
+      img.src = url;
+    });
+  }
+  /* Tesseract's English model has no ₹, so it reads one as 3, 2, R, X or ¥:
+     "₹250" can come back as 3250. Compare the first glyph of every number with
+     a drawn ₹ and drawn digits, and put the sign back where it belongs. */
+  const GW = 20, GH = 28;
+  let glyphRef = null;
+  function glyphRuns(px, W, b) { // split a word box into glyphs by its empty columns
+    let lo = 255, hi = 0;
+    const at = (x, y) => px[(y * W + x) * 4];
+    for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) { const v = at(x, y); if (v < lo) lo = v; if (v > hi) hi = v; }
+    const ink = (x, y) => at(x, y) < (lo + hi) / 2, runs = [];
+    let from = -1;
+    for (let x = b.x0; x <= b.x1; x++) {
+      let on = false;
+      if (x < b.x1) for (let y = b.y0; y < b.y1 && !on; y++) on = ink(x, y);
+      if (on && from < 0) from = x;
+      if (!on && from >= 0) {
+        let t = b.y1, u = b.y0;
+        for (let y = b.y0; y < b.y1; y++) for (let k = from; k < x; k++) if (ink(k, y)) { t = Math.min(t, y); u = Math.max(u, y + 1); break; }
+        runs.push({ x0: from, x1: x, y0: t, y1: u }); from = -1;
+      }
+    }
+    const tall = Math.max(0, ...runs.map(r => r.y1 - r.y0));
+    return { ink, runs: runs.filter(r => r.y1 - r.y0 > tall * .55) }; // commas and dots drop out
+  }
+  function glyphBits(g, r) {
+    const out = new Uint8Array(GW * GH);
+    for (let j = 0; j < GH; j++) for (let i = 0; i < GW; i++)
+      out[j * GW + i] = g.ink(Math.floor(r.x0 + (i + .5) * (r.x1 - r.x0) / GW), Math.floor(r.y0 + (j + .5) * (r.y1 - r.y0) / GH)) ? 1 : 0;
+    return out;
+  }
+  function isRupee(bits) {
+    if (!glyphRef) {
+      glyphRef = [];
+      const c = document.createElement('canvas'); c.width = 140; c.height = 140;
+      const x = c.getContext('2d', { willReadFrequently: true });
+      for (const f of ['Arial', 'Roboto', 'system-ui', 'Verdana', 'sans-serif']) for (const w of [400, 700]) for (const ch of '₹0123456789') {
+        x.fillStyle = '#fff'; x.fillRect(0, 0, 140, 140);
+        x.fillStyle = '#000'; x.font = w + ' 90px ' + f; x.fillText(ch, 30, 105);
+        const g = glyphRuns(x.getImageData(0, 0, 140, 140).data, 140, { x0: 0, y0: 0, x1: 140, y1: 140 });
+        if (g.runs.length) glyphRef.push({ rupee: ch === '₹', bits: glyphBits(g, g.runs[0]) });
+      }
+    }
+    let yes = 0, no = 0;
+    for (const t of glyphRef) {
+      let both = 0, any = 0;
+      for (let i = 0; i < bits.length; i++) { both += bits[i] & t.bits[i]; any += bits[i] | t.bits[i]; }
+      if (t.rupee) yes = Math.max(yes, both / any); else no = Math.max(no, both / any);
+    }
+    return yes > no;
+  }
+  function fixRupee(word, px, W, H) {
+    const t = word.text;
+    if (!/^[^a-z(+\-#@*:]?[\d,.]*$/.test(t) || t.length > 13) return t;
+    const b = word.bbox, g = glyphRuns(px, W, { x0: Math.max(0, b.x0), y0: Math.max(0, b.y0), x1: Math.min(W, b.x1), y1: Math.min(H, b.y1) });
+    if (g.runs.length && isRupee(glyphBits(g, g.runs[0]))) {
+      const dropped = /^\d/.test(t) && g.runs.length > t.replace(/[,.]/g, '').length; // sign seen on screen but missing from the text
+      return '₹' + (dropped ? t : t.slice(1));
+    }
+    return t.replace(/^[RXFZ¥€%&](?=\d)/, '₹');
+  }
+  const NUM_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+  function wordsAmount(text) { // "Rupees Two Hundred Fifty Only"
+    const m = text.toLowerCase().match(/rupees?\s+([a-z\s-]+?)\s+only/);
+    if (!m) return 0;
+    let total = 0, part = 0;
+    for (const w of m[1].split(/[\s-]+/)) {
+      if (NUM_WORDS[w]) part += NUM_WORDS[w];
+      else if (w === 'hundred') part = (part || 1) * 100;
+      else if (w === 'thousand') { total += (part || 1) * 1e3; part = 0; }
+      else if (w === 'lakh' || w === 'lac') { total += (part || 1) * 1e5; part = 0; }
+      else if (w !== 'and') return 0;
+    }
+    return total + part;
+  }
+  function shotParse(lines) { // lines: [{ text, h }] from top to bottom
+    const text = lines.map(l => l.text).join('\n');
+    const hs = lines.map(l => l.h).sort((a, b) => a - b), mid = hs[hs.length >> 1] || 1;
+    let best = null;
+    lines.forEach((l, i) => {
+      const prev = i ? lines[i - 1].text : '';
+      const near = /\d/.test(prev) ? l.text : prev + ' ' + l.text; // a label often sits above its number
+      for (const m of l.text.matchAll(/(₹|\brs\.?|\binr\b)?\s*(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d{1,2})?/gi)) {
+        const at = m.index + m[0].search(/\d/), before = l.text.slice(0, at).trimEnd().slice(-1), glued = l.text[at - 1] || ' ', after = l.text.slice(m.index + m[0].length);
+        const v = parseFloat(m[2].replace(/,/g, '') + (m[3] || '')), cur = !!m[1];
+        if (!(v > 0) || v >= 1e7) continue;
+        if (/^\s*(%|:\d|\/\d|am\b|pm\b|-\d)/i.test(after) || /[:\/@#*+]/.test(before) || (/[a-z\d.]/i.test(glued) && !cur)) continue;
+        if (/^[a-z]/i.test(after) || (!cur && !m[3] && !m[2].includes(',') && m[2].length > 5)) continue;
+        if (!cur && /^\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(after)) continue;
+        if (!cur && /(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*(\d+,?\s*)?$/i.test(l.text.slice(0, at))) continue;
+        let sc = (cur ? 5 : 0) + (m[3] ? 1 : 0) + Math.min(8, (l.h / mid - 1) * 4);
+        if (/grand total|amount paid|total paid|you paid|paid amount|net (amount|payable)|amount payable|bill total|order total/i.test(near)) sc += 7;
+        else if (/sub\s*-?total|item total/i.test(near)) sc -= 1;
+        else if (/\btotal\b|\bamount\b|\bpaid\b|debited/i.test(near)) sc += 4;
+        if (/balance|cashback|saved|savings|discount|reward|coupon|\boff\b|\bmrp\b|limit|\btax\b|gst|upi ref|transaction id|a\/c|account|xx/i.test(l.text)) sc -= 6;
+        if (!best || sc > best.sc) best = { sc, v };
+      }
+    });
+    const said = wordsAmount(text);
+    const out = { amt: said || (best && best.sc >= 2 ? Math.round(best.v) : 0), note: '', date: '', warn: '' };
+    for (let i = 0; i < lines.length && !out.note; i++) {
+      const m = lines[i].text.match(/^\W*(?:paid to|sent to|transferred to|payment to|to)\b\s*[:\-]?\s*(.*)$/i);
+      if (!m) continue;
+      const name = (m[1].length > 1 ? m[1] : (lines.slice(i + 1, i + 3).find(l => /[a-z]{3}/i.test(l.text)) || { text: '' }).text).replace(/(₹|\brs\.?)\s*[\d,.]+.*$/i, '').replace(/\s\W*[\d,]+(\.\d+)?$/, '').replace(/^[^a-z\d]+|[^a-z\d.)]+$/gi, '');
+      if (/[a-z]{3}/i.test(name) && !/@|^upi|bank a/i.test(name)) out.note = name.slice(0, 60);
+    }
+    const MON = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
+    const put = (y, mo, d) => {
+      y = +y < 100 ? 2000 + +y : +y;
+      const x = new Date(y, mo, +d);
+      if (x.getMonth() === mo && x.getDate() === +d && todayKey(x) <= todayKey() && y > 2015) out.date = todayKey(x);
+    };
+    let m = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?[\s-]*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,.'-]*(\d{4}|\d{2}(?!\d|:))/i);
+    if (m) put(m[3], MON.indexOf(m[2].toLowerCase()), m[1]);
+    else if ((m = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})/i))) put(m[3], MON.indexOf(m[1].toLowerCase()), m[2]);
+    else if ((m = text.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2})\b/))) put(m[3], m[2] - 1, m[1]);
+    if (/(payment|transaction|transfer)\s+(has\s+)?(failed|declined|unsuccessful)/i.test(text)) out.warn = 'This looks like a failed payment.';
+    else if (/received from|credited to your|money received/i.test(text)) out.warn = 'This looks like money you received.';
+    return out;
+  }
+  function shotRead(c) {
+    ocrQueue = ocrQueue.then(async () => {
+      if (!shotPending.includes(c)) return; // removed or logged while waiting
+      try {
+        const w = await ocrWorker(), img = await ocrPrep(c.url);
+        const px = img.getContext('2d').getImageData(0, 0, img.width, img.height).data;
+        const read = async mode => {
+          await w.setParameters({ tessedit_pageseg_mode: mode });
+          return (await w.recognize(img)).data.lines.map(l => ({
+            text: l.words.map(x => fixRupee(x, px, img.width, img.height)).join(' ').trim(), y: l.bbox.y0, h: Math.max(...l.words.map(x => x.bbox.y1 - x.bbox.y0))
+          })).filter(l => l.text).sort((a, b) => a.y - b.y);
+        };
+        const got = shotParse(c.lines = await read('3'));
+        // page layout mode can skip a lone number in white space; sparse mode finds it
+        if (!got.amt) got.amt = shotParse(c.lines = await read('11')).amt;
+        Object.assign(c, got, { state: 'done' });
+      } catch (e) { c.state = 'failed'; c.warn = navigator.onLine === false ? 'You’re offline.' : ''; }
+      if (shotPending.includes(c)) c.paint();
+    });
+  }
+  function shotPick(expId) { shotTarget = expId || null; $('lg-shot-file').click(); }
+  $('lg-shot').onclick = () => shotPick(null);
+  $('lg-shot-file').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) shotAdd(f, shotTarget); };
+  const ledgerReady = () => !$('view-ledger').hidden && !document.querySelector('.scrim');
+  document.addEventListener('paste', e => {
+    if (!ledgerReady() || !e.clipboardData) return;
+    const f = [...e.clipboardData.files].filter(x => /^image\//.test(x.type));
+    if (f.length) { e.preventDefault(); shotAdd(f, null); }
+  });
+  document.addEventListener('dragover', e => {
+    if (!ledgerReady() || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+    e.preventDefault(); $('view-ledger').classList.add('dropping');
+  });
+  document.addEventListener('dragleave', e => { if (!e.relatedTarget) $('view-ledger').classList.remove('dropping'); });
+  document.addEventListener('drop', e => {
+    $('view-ledger').classList.remove('dropping');
+    if (!ledgerReady() || !e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault(); shotAdd([...e.dataTransfer.files], null);
+  });
+  function openShots(expId, i) {
+    const e = db.expenses.find(x => x.id === expId);
+    if (!e || !(e.shots || []).length) return;
+    const scrim = document.createElement('div');
+    scrim.className = 'scrim';
+    scrim.innerHTML = '<div class="modal shot-view" role="dialog" aria-label="Screenshot"><div class="sv-img"></div><div class="sv-foot">' +
+      '<div class="exp-item"><span class="when">' + shortDate(e.date) + '</span><span class="txt">' + esc(e.note || '—') + '</span><span class="amt">' + rupee(e.amt) + '</span></div>' +
+      '<div class="modal-actions">' + (e.shots.length > 1 ? '<button class="pv" aria-label="Previous">‹</button><span class="sync-status n" style="margin:0"></span><button class="nx" aria-label="Next">›</button>' : '') +
+      '<button class="more">+ Add</button><button class="rm" aria-label="Delete screenshot">Remove</button><span class="grow"></span><button class="x">Close</button></div></div></div>';
+    document.body.appendChild(scrim);
+    const q = c => scrim.querySelector(c);
+    const show = async () => {
+      if (q('.n')) q('.n').textContent = (i + 1) + ' / ' + e.shots.length;
+      const at = i, u = await shotUrl(e.shots[i]);
+      if (at !== i) return;
+      q('.sv-img').innerHTML = u ? '<img src="' + u + '" alt="Screenshot for ' + esc(e.note || 'expense') + '">'
+        : '<div class="empty" style="padding:50px 20px">Saved on another device. Move it here with Export / Import vault.</div>';
+    };
+    const step = n => { i = (i + n + e.shots.length) % e.shots.length; show(); };
+    const keys = ev => {
+      if (ev.key === 'Escape') close();
+      else if (ev.key === 'ArrowLeft') step(-1);
+      else if (ev.key === 'ArrowRight') step(1);
+    };
+    const close = () => { scrim.remove(); document.removeEventListener('keydown', keys); };
+    document.addEventListener('keydown', keys);
+    scrim.addEventListener('click', ev => { if (ev.target === scrim) close(); });
+    q('.x').onclick = close;
+    q('.more').onclick = () => { close(); shotPick(expId); };
+    q('.rm').onclick = () => {
+      const id = e.shots[i];
+      e.shots = e.shots.filter(x => x !== id);
+      shotPurge([id]); save(); renderExpenses(); close();
+    };
+    if (q('.pv')) { q('.pv').onclick = () => step(-1); q('.nx').onclick = () => step(1); }
+    show();
+    q('.x').focus();
+  }
+  async function shotsExport() { // { id: dataURL } for every image an expense points to
+    const out = {};
+    for (const id of db.expenses.flatMap(e => e.shots || [])) {
+      const b = await shotStore('readonly', st => st.get(id));
+      if (b) out[id] = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); });
+    }
+    return out;
+  }
+  function shotsImport(map) {
+    const rows = Object.entries(map || {}).filter(([, v]) => /^data:image\/jpeg;base64,/.test(v)).map(([id, v]) => {
+      const bin = atob(v.split(',')[1]);
+      return [id, new Blob([Uint8Array.from(bin, c => c.charCodeAt(0))], { type: 'image/jpeg' })];
+    });
+    return rows.length ? shotStore('readwrite', st => { rows.forEach(([id, b]) => st.put(b, id)); }) : Promise.resolve();
+  }
 
   /* ---------- the credit book (money given out) ---------- */
   function renderCredits() {
@@ -3382,7 +3816,7 @@
       '<div class="modal"><div class="modal-body">' +
         '<label class="f-label">Cloud sync</label>' +
         (connected
-          ? '<div class="sync-note">Connected to your private vault gist. Push sends this device\'s data up; pull replaces this device\'s data with the cloud copy.</div>' +
+          ? '<div class="sync-note">Connected to your private vault gist. Push sends this device\'s data up; pull replaces this device\'s data with the cloud copy. Ledger screenshots stay on this device; move them with Export / Import vault.</div>' +
             '<div class="sync-status" id="sy-status">' + (sync.last ? 'LAST ' + sync.last : 'CONNECTED') + '</div>' +
             '<div class="modal-actions">' +
               '<button class="primary" id="sy-push">⬆ Push to cloud</button>' +
@@ -3453,8 +3887,10 @@
   $('sync-btn').onclick = openSyncModal;
 
   /* ---------- export / import ---------- */
-  $('export-btn').onclick = () => {
-    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+  $('export-btn').onclick = async () => {
+    let shots = {};
+    try { shots = await shotsExport(); } catch (e) { toast('Screenshots could not be read, so this backup leaves them out'); }
+    const blob = new Blob([JSON.stringify(Object.assign({}, db, { shots }), null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'sanctum-backup-' + todayKey() + '.json';
@@ -3468,6 +3904,8 @@
     r.onload = () => {
       try {
         const data = JSON.parse(r.result);
+        const shots = data.shots; delete data.shots; // images go to their own store
+        shotsImport(shots).then(renderExpenses).catch(() => toast('Entries imported, but the screenshots could not be stored'));
         db = Object.assign({ tasks: [], people: [], notes: [], habits: [], goals: [], vows: VOW_DEFAULTS(), year: { target: 5000000, earned: 0 }, inbox: [], expenses: [], credits: [], dreams: [], pomo: [], library: [], journal: {}, reviews: { week: {}, month: {} }, monthGoals: {}, blocks: {} }, data);
         if (!Array.isArray(db.vows)) db.vows = VOW_DEFAULTS();
         if (!db.year || !db.year.target) db.year = { target: 5000000, earned: 0 };
