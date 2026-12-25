@@ -1267,7 +1267,7 @@
 
   @supports (-webkit-touch-callout:none){
     input[type="date"][data-empty]:invalid{ box-shadow:none; }
-    input[type="date"][data-empty]:invalid::before{ content:attr(data-empty); color:var(--faint); }
+    input[type="date"][data-empty]:invalid::before{ content:attr(data-empty); color:var(--faint); white-space:nowrap; flex:none; }
   }
 
   /* ---------- phone ---------- */
