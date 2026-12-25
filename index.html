@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>The Sanctum — Personal CRM</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦇</text></svg>">
 <meta name="theme-color" content="#0f1113">
@@ -103,6 +103,7 @@
     padding:7px 10px 7px 12px; color:var(--faint); border-radius:4px;
     background:rgba(0,0,0,.18); border-color:var(--line-soft);
   }
+  .views svg, .kbtn svg{ display:none; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
   .kbtn kbd, .kbd{
     font-family:var(--mono); font-size:9px; color:var(--muted);
     border:1px solid var(--line); border-bottom-width:2px; border-radius:3px;
@@ -861,6 +862,8 @@
     font-family:var(--mono); font-size:8.5px; color:var(--faint);
     letter-spacing:.08em; text-transform:uppercase; margin-bottom:10px;
   }
+  .cal-hint .touch{ display:none; }
+  @media (pointer:coarse){ .cal-hint .touch{ display:inline; } .cal-hint .mouse{ display:none; } }
   .cal-body{
     display:flex; background:var(--panel); border:1px solid var(--line-soft);
     border-radius:var(--radius); padding:14px 8px 14px 0;
@@ -871,7 +874,7 @@
     font-family:var(--mono); font-size:8.5px; color:var(--faint);
   }
   .cal-canvas{
-    flex:1; position:relative; touch-action:none;
+    flex:1; position:relative; touch-action:pan-y; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
     border-left:1px solid var(--line-soft);
   }
   .cal-hour{ position:absolute; left:0; right:0; height:1px; background:var(--line-soft); }
@@ -1217,6 +1220,196 @@
     .fy-meta{ margin-left:0; width:100%; }
     .front-stats .sep{ margin:0 6px; }
   }
+
+  /* ---------- phone ---------- */
+  @media (max-width:720px){
+    :root{ --bar:calc(60px + env(safe-area-inset-bottom)); }
+    body{ -webkit-tap-highlight-color:transparent; }
+    .wrap{ padding:16px 14px calc(var(--bar) + 26px); }
+
+    /* slim top bar; pages move to a bar under the thumb.
+       No backdrop-filter here: it would pin the fixed bar to the header. */
+    header{
+      flex-wrap:nowrap; gap:12px; backdrop-filter:none; background:var(--bg-deep);
+      padding:calc(9px + env(safe-area-inset-top)) 14px 9px;
+    }
+    .brand b{ font-size:17px; letter-spacing:.2em; }
+    .kbtn{ width:44px; height:40px; padding:0; justify-content:center; color:var(--text); }
+    .kbtn svg{ display:block; width:20px; height:20px; }
+    .kbtn kbd{ display:none; }
+    .views{
+      position:fixed; left:0; right:0; bottom:0; z-index:60; margin:0; gap:0; overflow:visible;
+      height:var(--bar); padding:0 4px env(safe-area-inset-bottom);
+      border:0; border-top:1px solid var(--line); border-radius:0; background:var(--bg-deep);
+    }
+    .view-btn{
+      flex:1 1 0; min-width:0; padding:0; border:0; border-radius:0;
+      display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px;
+      font-size:10px; letter-spacing:.03em; line-height:1;
+    }
+    .view-btn svg{ display:block; width:22px; height:22px; }
+    .view-btn.active{ background:none; box-shadow:inset 0 2px 0 var(--red); }
+    .view-btn.active svg{ color:var(--red); }
+    .view-btn .nb{
+      position:absolute; top:7px; left:calc(50% + 5px); margin:0;
+      min-width:16px; padding:0 4px; border-radius:8px; background:var(--red); color:#fff;
+      font-size:10px; line-height:16px; text-align:center;
+    }
+    .view-btn .nb:empty{ display:none; }
+
+    /* controls: 16px text stops iOS zooming in, 44px suits a thumb */
+    input, textarea, select{ font-size:16px !important; min-height:44px; }
+    select{ font-family:var(--body); }
+    input[type="date"], input[type="time"]{ -webkit-appearance:none; appearance:none; min-width:0; }
+    input::-webkit-date-and-time-value{ text-align:left; }
+    button.primary, .row > button:not(.ghost){ min-height:44px; font-size:12.5px; letter-spacing:.14em; }
+    .row{ flex-wrap:wrap; }
+    .row > input, .row > textarea{ flex:1 1 130px !important; min-width:0 !important; max-width:none !important; width:auto; }
+    .row > select{ flex:1 1 90px; }
+    .row > input[type="date"]{ flex-basis:152px !important; }
+    .row > button.primary{ flex:0 0 auto; }
+    .row:has(> input[type="date"]) > button.primary{ flex:1 0 auto; }
+    #inbox-input, #habit-input, #goal-input, #pt-input, #lg-search{ text-overflow:ellipsis; }
+    #lg-amt, #cr-amt{ flex:0 1 104px !important; }
+    #lg-note, #cr-who{ flex:1 1 180px !important; }
+    #cr-note, #lib-url, #pt-input{ flex-basis:100% !important; }
+    button.ghost{ min-width:34px; min-height:36px; font-size:15px; }
+    .filters{
+      overflow-x:auto; scrollbar-width:none; gap:8px;
+      margin-left:-14px !important; margin-right:-14px !important; padding:2px 14px;
+    }
+    .panel .filters{ margin-left:0 !important; margin-right:0 !important; padding:2px 0; }
+    .filters::-webkit-scrollbar{ display:none; }
+    .filters button{ flex:none; min-height:38px; padding:0 14px; font-size:12px; letter-spacing:.08em; }
+
+    /* page titles: one line, with the count or button on the right */
+    .dreams-head{ flex-wrap:wrap; align-items:center; gap:4px 12px; margin:2px 0 16px; }
+    .dreams-head h2{ font-size:22px; letter-spacing:.12em; white-space:nowrap; }
+    .dreams-head .tag{ order:3; flex-basis:100%; font-size:11px; letter-spacing:.04em; text-transform:none; }
+    .dreams-head .count{ font-family:var(--mono); font-size:12px; color:var(--gold); }
+    .panel-head{ align-items:center; }
+    .panel-head h2{ letter-spacing:.16em; font-size:16px; white-space:nowrap; }
+    .panel-head .tag{ display:none; }
+    .panel-head .fold{ min-width:44px; min-height:32px; font-size:16px; }
+    .credit-head{ flex-wrap:wrap; gap:2px 10px; }
+    .credit-head .tag{ font-size:11px; letter-spacing:.04em; text-transform:none; }
+
+    /* command */
+    .front{
+      min-height:0; padding:26px 16px 20px; margin-bottom:16px;
+      background:linear-gradient(180deg, rgba(13,15,17,.6), rgba(13,15,17,.82) 55%, rgba(13,15,17,.96)),
+        url('banner.jpg?v=2') center 42% / cover no-repeat, #0a0e14;
+    }
+    .brief h1{ font-size:26px; }
+    .brief h1 em{ display:block; font-size:17px; margin-top:5px; }
+    .bchip{ font-size:12px; padding:9px 11px; letter-spacing:0; }
+    .fy-goal{ font-size:21px; letter-spacing:.08em; }
+    .fy-meta{ font-size:11px; letter-spacing:.03em; }
+    .fy-edit{ flex-wrap:wrap; }
+    .fy-edit input{ flex:1 1 100%; max-width:none; }
+    .fy-edit button{ flex:1; min-height:42px; font-size:12px; }
+    .front-stats{
+      display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:20px; padding-top:14px;
+      border-top:1px solid var(--line-soft); font-size:0;
+    }
+    .front-stats .sep{ display:none; }
+    .front-stats .fs{ display:flex; flex-direction:column-reverse; justify-content:flex-end; gap:4px; font-size:9.5px; letter-spacing:.02em; line-height:1.3; }
+    .front-stats .fs b{ font-size:18px; }
+    .grid, .col{ gap:14px; }
+    .vow-info{ font-size:11px; letter-spacing:.02em; text-transform:none; line-height:1.55; }
+    .vow-name{ letter-spacing:.12em; }
+    .vc{ height:36px; font-size:12px; }
+    .vow-foot{ flex-wrap:wrap; gap:8px 14px; }
+    .vow-foot .vstat{ font-size:11px; letter-spacing:.02em; }
+    .vow-foot .vbtn{ min-height:38px; font-size:11.5px; }
+
+    /* habits: name on top, a full row of days beneath */
+    .habit{ flex-wrap:wrap; gap:6px 8px; padding:12px 0; }
+    .habit .hname{ font-size:15px; }
+    .habit .days{ order:5; flex-basis:100%; display:grid; grid-template-columns:repeat(7,1fr); gap:6px; }
+    .day{ width:auto; height:36px; font-size:12px; }
+    .habit .streak{ font-size:12px; }
+    .goal .gname{ font-size:15px; }
+    .goal .bar{ height:8px; }
+    .pomo-time{ font-size:68px; }
+    .pomo-days .pd b, .pomo-days .pd span{ font-size:10px; }
+
+    /* lists: text gets the width, details drop below it */
+    .task{ flex-wrap:wrap; position:relative; gap:4px 8px; padding:8px 6px 10px 48px; }
+    .task .check{ position:absolute; left:13px; top:15px; width:22px; height:22px; }
+    .task .check::after{ content:""; position:absolute; inset:-12px; }
+    .task .check svg{ width:13px; height:13px; }
+    .task .txt{ flex:1 1 calc(100% - 100px); font-size:15px; line-height:1.4; }
+    .task .chip, .task .due{ order:3; font-size:10.5px; padding:4px 8px; letter-spacing:.05em; }
+    .task .due{ padding-left:0; }
+    .tgroup{ font-size:11px; letter-spacing:.12em; }
+    .inbox-item{ flex-wrap:wrap; }
+    .inbox-item .txt{ flex:1 1 100%; font-size:15px; }
+    .inbox-item .mv{ min-height:36px; font-size:11px; padding:0 11px; }
+    .inbox-toggle{ min-height:42px; font-size:11.5px; letter-spacing:.06em; }
+    .lib-item .who a, .note-row .who b{ font-size:15px; }
+    .lib-item .who small, .note-row .when{ font-size:10.5px; }
+    .empty{ font-size:12px; letter-spacing:.04em; text-transform:none; line-height:1.5; }
+
+    /* calendar */
+    .cal-nav{ display:grid; grid-template-columns:48px 1fr 1fr 48px; gap:8px; margin:0 0 12px; }
+    .cal-nav button, .cal-nav input{ min-height:44px; }
+    .cal-nav button{ font-size:14px; padding:0; }
+    #cal-prev{ grid-area:1 / 1; } #cal-next{ grid-area:1 / 4; }
+    .cal-date{ grid-area:1 / 2 / auto / 4; align-self:center; margin:0; text-align:center; font-size:17px; letter-spacing:.03em; line-height:1.25; }
+    #cal-today{ grid-area:2 / 1 / auto / 3; font-size:13px; letter-spacing:.08em; }
+    #cal-pick{ grid-area:2 / 3 / auto / 5; max-width:none !important; margin:0 !important; }
+    .cal-hint{ font-size:11px; letter-spacing:0; text-transform:none; line-height:1.5; }
+    .cal-body{ padding-right:6px; }
+    .cal-gutter{ width:50px; }
+    .cal-gutter span{ font-size:11px; right:8px; }
+    .cal-block b{ font-size:14px; }
+    .cal-block .bt{ font-size:11px; letter-spacing:0; }
+    .cal-block .rs{ height:16px; }
+
+    /* ledger */
+    .shot-bar{ margin-top:0; }
+    .shot-bar button.add{ flex:1 1 100%; min-height:46px; font-size:13px; letter-spacing:.12em; border-color:var(--red-dim); color:var(--text); }
+    .exp-sum{ gap:8px; padding:12px; font-size:10.5px; letter-spacing:.03em; }
+    .exp-sum > *{ display:flex; flex-direction:column; gap:3px; }
+    .exp-sum b{ font-size:15px; }
+    .budget .bl{ font-size:11px; letter-spacing:.02em; text-transform:none; }
+    .budget .bset input{ flex:1; max-width:none; }
+    .budget .bset button{ min-height:44px; font-size:12px; }
+    .lg-card h4{ font-size:11px; letter-spacing:.08em; }
+    .months .m b, .months .m span, .catbar span{ font-size:10.5px; letter-spacing:.02em; }
+    .catbar b{ font-size:12px; }
+    .cat-pill{ font-size:11px; letter-spacing:.02em; padding:7px 11px; }
+    .exp-item{ gap:8px; padding:8px 0; }
+    .exp-item .when{ width:46px; font-size:11px; letter-spacing:0; }
+    .exp-item .txt, .exp-item .who{ font-size:15px; }
+    .exp-item .cat{ font-size:10px; letter-spacing:.02em; }
+    .exp-item .amt{ font-size:13.5px; }
+    .exp-item .mark{ min-height:36px; font-size:11px; }
+    .shot-card{ gap:12px; padding:12px; }
+    .shot-card .sc-tags button{ min-height:40px; font-size:12px; letter-spacing:.05em; }
+
+    /* journal and notes */
+    .j-label, .f-label{ font-size:11px; letter-spacing:.06em; }
+    .np-tools{ flex-wrap:wrap; }
+    .np-tools button{ min-width:44px; min-height:40px; }
+
+    /* dialogs, palette, toasts, footer */
+    .scrim{ padding:12px; }
+    .modal{ max-height:calc(100dvh - 24px); }
+    .modal-cover{ height:170px; }
+    .modal-actions{ flex-wrap:wrap; }
+    .modal-actions button{ min-height:44px; }
+    .palette-scrim{ padding-top:calc(12px + env(safe-area-inset-top)); }
+    .palette .it{ min-height:46px; font-size:15px; }
+    .palette .grp, .palette .it .hint{ font-size:10.5px; letter-spacing:.06em; }
+    .palette .pfoot{ display:none; }
+    .toasts{ bottom:calc(var(--bar) + 12px); width:calc(100% - 28px); }
+    .toast button{ min-height:36px; font-size:12px; }
+    footer{ font-size:11px; letter-spacing:.03em; text-transform:none; line-height:1.5; }
+    footer .io{ flex-wrap:wrap; justify-content:center; }
+    footer .io button{ min-height:42px; font-size:11.5px; letter-spacing:.08em; }
+  }
   @media (prefers-reduced-motion: reduce){
     *{ transition:none !important; animation:none !important; }
     html{ scroll-behavior:auto; }
@@ -1234,16 +1427,16 @@
     <span>Personal CRM · Second Brain</span>
   </div>
   <nav class="views" aria-label="Pages">
-    <button class="view-btn active" data-view="dash">Command</button>
-    <button class="view-btn" data-view="tasks">Missions<span class="nb" id="nb-tasks"></span></button>
-    <button class="view-btn" data-view="cal">Calendar</button>
-    <button class="view-btn" data-view="dreams">Dreams</button>
-    <button class="view-btn" data-view="ledger">Ledger</button>
-    <button class="view-btn" data-view="library">Library</button>
-    <button class="view-btn" data-view="journal">Journal</button>
+    <button class="view-btn active" data-view="dash"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V9l5-3v15M8 21V4l8-2v19M16 21V9l5 2v10M2 21h20"/></svg>Command</button>
+    <button class="view-btn" data-view="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 12l3 3 5-6"/></svg>Missions<span class="nb" id="nb-tasks"></span></button>
+    <button class="view-btn" data-view="cal"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16"/><path d="M3 10h18M8 2v5M16 2v5"/></svg>Calendar</button>
+    <button class="view-btn" data-view="dreams"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.7 6 6.3.6-4.8 4.3 1.4 6.3L12 17l-5.600 3.200 1.400-6.300L3 9.600 9.300 9z"/></svg>Dreams</button>
+    <button class="view-btn" data-view="ledger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h11M7 9h11M7 4h3c6 0 6 9 0 9H7l8 8"/></svg>Ledger</button>
+    <button class="view-btn" data-view="library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zM12 6v14"/></svg>Library</button>
+    <button class="view-btn" data-view="journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8.500 8.500 0 1 1 9.500 4 7 7 0 0 0 20 14.500z"/></svg>Journal</button>
   </nav>
   <div class="head-spacer"></div>
-  <button class="kbtn" id="palette-btn" title="Search & commands (⌘K)"><span class="kl">Search · jump · capture</span><kbd>⌘K</kbd></button>
+  <button class="kbtn" id="palette-btn" title="Search & commands (⌘K)" aria-label="Search, jump or add"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/></svg><span class="kl">Search · jump · capture</span><kbd>⌘K</kbd></button>
   <div class="clock">
     <b id="clock-time">--:--</b><br>
     <span id="clock-date">—</span>
@@ -1257,10 +1450,10 @@
     <div class="brief" id="brief"></div>
     <div class="front-year" id="year-body"></div>
     <div class="front-stats">
-      OPEN <b id="stat-open">0</b><span class="sep">·</span>
-      CLEARED TODAY <b id="stat-done">0</b><span class="sep">·</span>
-      FOCUS <b id="stat-focus">0m</b><span class="sep">·</span>
-      BEST STREAK <b id="stat-streak">0<em>d</em></b>
+      <span class="fs">OPEN <b id="stat-open">0</b></span><span class="sep">·</span>
+      <span class="fs">CLEARED TODAY <b id="stat-done">0</b></span><span class="sep">·</span>
+      <span class="fs">FOCUS <b id="stat-focus">0m</b></span><span class="sep">·</span>
+      <span class="fs">BEST STREAK <b id="stat-streak">0<em>d</em></b></span>
     </div>
   </section>
 
@@ -1436,7 +1629,7 @@
         <span class="cal-date" id="cal-date"></span>
         <input type="date" id="cal-pick" style="margin-left:auto;max-width:150px" aria-label="Jump to date">
       </div>
-      <div class="cal-hint">Drag on empty space to carve a block · drag a block to move · drag its bottom edge to resize · click to edit</div>
+      <div class="cal-hint"><span class="touch">Tap a time to add a block · tap a block to edit · hold and drag to move or draw</span><span class="mouse">Drag on empty space to carve a block · drag a block to move · drag its bottom edge to resize · click to edit</span></div>
       <div class="cal-body">
         <div class="cal-gutter" id="cal-gutter"></div>
         <div class="cal-canvas" id="cal-canvas"></div>
@@ -2934,6 +3127,12 @@
 
   let calDrag = null;
   const calvas = $('cal-canvas');
+  /* On touch a plain swipe scrolls the page and a tap adds or edits.
+     Holding for a moment "arms" the drag, which then moves, resizes or draws. */
+  const calDrop = () => { if (calDrag) clearTimeout(calDrag.hold); calDrag = null; };
+  calvas.addEventListener('touchmove', e => { if (calDrag && calDrag.armed) e.preventDefault(); }, { passive: false });
+  calvas.addEventListener('touchend', e => { if (e.cancelable) e.preventDefault(); }, { passive: false }); // no ghost click on the dialog
+  calvas.addEventListener('contextmenu', e => { if (calDrag) e.preventDefault(); });
   calvas.addEventListener('pointerdown', e => {
     if (e.button !== undefined && e.button !== 0) return;
     const rect = calvas.getBoundingClientRect();
@@ -2951,26 +3150,42 @@
       const m = Math.max(CAL_START, Math.min(CAL_END - CAL_SNAP, calM(y)));
       calDrag = { mode: 'create', startM: m, moved: false, ghost: null, curA: m, curB: m + CAL_SNAP };
     }
+    if (e.pointerType === 'touch') {
+      const d = calDrag;
+      d.touch = true; d.y0 = e.clientY; d.x0 = e.clientX;
+      d.hold = setTimeout(() => {
+        d.armed = true;
+        if (navigator.vibrate) navigator.vibrate(12);
+        if (d.el) d.el.classList.add('drag'); else calGhost(d);
+      }, 350);
+    }
     try { calvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
   });
+  function calGhost(d) {
+    if (!d.ghost) {
+      d.ghost = document.createElement('div');
+      d.ghost.className = 'cal-ghost';
+      d.ghost.style.left = '3px'; d.ghost.style.right = '3px';
+      calvas.appendChild(d.ghost);
+    }
+    d.ghost.style.top = calY(d.curA) + 'px';
+    d.ghost.style.height = ((d.curB - d.curA) * CAL_PPM) + 'px';
+  }
   calvas.addEventListener('pointermove', e => {
     const d = calDrag; if (!d) return;
+    if (d.touch && !d.armed) {
+      if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 9) calDrop(); // it's a scroll
+      return;
+    }
     const rect = calvas.getBoundingClientRect();
     const y = e.clientY - rect.top;
     if (d.mode === 'create') {
       if (Math.abs(y - calY(d.startM)) > 6) d.moved = true;
       if (!d.moved) return;
-      if (!d.ghost) {
-        d.ghost = document.createElement('div');
-        d.ghost.className = 'cal-ghost';
-        d.ghost.style.left = '3px'; d.ghost.style.right = '3px';
-        calvas.appendChild(d.ghost);
-      }
       const m = Math.max(CAL_START, Math.min(CAL_END, calM(y)));
       d.curA = Math.min(d.startM, m);
       d.curB = Math.max(d.startM + CAL_SNAP, m);
-      d.ghost.style.top = calY(d.curA) + 'px';
-      d.ghost.style.height = ((d.curB - d.curA) * CAL_PPM) + 'px';
+      calGhost(d);
       return;
     }
     const dy = y - d.startY;
@@ -2990,7 +3205,7 @@
     d.el.querySelector('.bt').textContent = calFmt(d.b.start) + ' – ' + calFmt(d.b.end);
   });
   calvas.addEventListener('pointerup', () => {
-    const d = calDrag; calDrag = null;
+    const d = calDrag; calDrop();
     if (!d) return;
     if (d.mode === 'create') {
       if (d.ghost) d.ghost.remove();
@@ -3002,10 +3217,10 @@
       return;
     }
     if (d.moved) { save(); renderCal(); }
-    else calModal(d.b);
+    else { d.el.classList.remove('drag'); calModal(d.b); }
   });
   calvas.addEventListener('pointercancel', () => {
-    const d = calDrag; calDrag = null;
+    const d = calDrag; calDrop();
     if (!d) return;
     if (d.ghost) d.ghost.remove();
     if (d.orig) { d.b.start = d.orig.start; d.b.end = d.orig.end; renderCal(); }
