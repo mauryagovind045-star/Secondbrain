@@ -1921,10 +1921,11 @@
     { key: 'nofap',   name: 'No Fap',     start: null, best: 0, falls: 0 },
     { key: 'nosmoke', name: 'No Smoking', start: null, best: 0, falls: 0, freeDay: 6 }
   ]);
+  let lastLS = null; // the vault text this tab last read or wrote
   let db = { tasks: [], people: [], notes: [], habits: [], goals: [], vows: VOW_DEFAULTS(), year: { target: 5000000, earned: 0 }, inbox: [], expenses: [], credits: [], dreams: [], ui: { vowsOpen: true }, pomo: [], library: [], journal: {}, reviews: { week: {}, month: {} }, monthGoals: {}, blocks: {} };
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) db = Object.assign(db, JSON.parse(raw));
+    if (raw) { db = Object.assign(db, JSON.parse(raw)); lastLS = raw; }
   } catch (e) { /* corrupted store — start fresh */ }
   if (!Array.isArray(db.vows)) db.vows = VOW_DEFAULTS();
   if (!db.year || !db.year.target) db.year = { target: 5000000, earned: 0 };
@@ -1943,9 +1944,87 @@
     delete db.vow;
   }
   const save = () => {
-    try { localStorage.setItem(KEY, JSON.stringify(db)); afterSave(); return true; }
-    catch (e) { return false; }
+    try {
+      if (takeOtherTab()) redrawSoon();
+      const text = JSON.stringify(db);
+      localStorage.setItem(KEY, text); lastLS = text;
+      afterSave(); return true;
+    } catch (e) { return false; }
   };
+
+  /* ---------- merging two copies of the vault ----------
+     base is the last copy both sides agreed on. A side that still equals base has
+     not changed, so the other side's value (or deletion) wins. When both changed the
+     same thing: counts add up, edits beat deletions, otherwise this device wins.
+     Without a base nothing is treated as deleted and the cloud wins conflicts. */
+  /* merge:start */
+  function stable(v) { // text with sorted keys, without scratch "_" fields
+    if (Array.isArray(v)) return '[' + v.map(x => stable(x === undefined ? null : x)).join(',') + ']';
+    if (v && typeof v === 'object') {
+      return '{' + Object.keys(v).filter(k => k[0] !== '_' && v[k] !== undefined).sort()
+        .map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+    }
+    return v === undefined ? 'undefined' : JSON.stringify(v);
+  }
+  const same = (a, b) => a === b || stable(a) === stable(b);
+  function merge3(b, l, r, path, based) {
+    if (same(r, b)) return l; // first, so records nobody else touched stay the same objects
+    if (same(l, b)) return r;
+    if (!based && same(l, r)) return l;
+    const blank = x => x === '' || x === null;
+    if (b === undefined && blank(l) && r !== undefined) return r; // a blank field created on one side is not an edit
+    if (b === undefined && blank(r) && l !== undefined) return l;
+    if (l === undefined || r === undefined) return l === undefined ? r : l;
+    if (Array.isArray(l) && Array.isArray(r)) return mergeList(Array.isArray(b) ? b : [], l, r, path, based);
+    const obj = x => !!x && typeof x === 'object' && !Array.isArray(x);
+    if (obj(l) && obj(r)) {
+      const out = {}, bb = obj(b) ? b : {};
+      new Set([...Object.keys(l), ...Object.keys(r)]).forEach(k => {
+        const v = merge3(bb[k], l[k], r[k], path + '/' + k, based);
+        if (v !== undefined) out[k] = v;
+      });
+      return out;
+    }
+    if (/^\/(calls|daily\/visits)\//.test(path) && typeof l === 'number' && typeof r === 'number') {
+      return based ? Math.max(0, l + r - (b || 0)) : Math.max(l, r);
+    }
+    return based ? l : r;
+  }
+  function mergeList(b, l, r, path, based) {
+    const all = [...l, ...r], keyOf = x => x && typeof x === 'object' ? (x.id !== undefined ? x.id : x.key) : undefined;
+    if (all.every(x => keyOf(x) !== undefined)) { // records: match by id
+      const map = a => new Map(a.map(x => [keyOf(x), x])), B = map(b), L = map(l), R = map(r);
+      const lead = same(l.map(keyOf), b.map(keyOf)) ? r : l, other = lead === l ? r : l;
+      const order = lead.map(keyOf);
+      other.map(keyOf).forEach((k, i, ks) => { // slot the other side's own records in after their neighbour
+        if (!order.includes(k)) order.splice(i ? order.indexOf(ks[i - 1]) + 1 : 0, 0, k);
+      });
+      return order.map(k => merge3(B.get(k), L.get(k), R.get(k), path + '/' + k, based)).filter(x => x !== undefined);
+    }
+    if (/\/hits$|\/shots$|^\/pomo$/.test(path)) { // bags: ticked days, focus sessions
+      const count = a => { const m = new Map(); a.forEach(x => { const t = stable(x); m.set(t, (m.get(t) || 0) + 1); }); return m; };
+      const B = count(b), L = count(l), R = count(r), out = [], once = !/pomo/.test(path);
+      const want = t => { const x = L.get(t) || 0, y = R.get(t) || 0, n = based ? x + y - (B.get(t) || 0) : Math.max(x, y); return once ? Math.min(1, n) : n; };
+      const used = new Map();
+      all.forEach(x => { const t = stable(x), n = used.get(t) || 0; if (n < want(t)) { out.push(x); used.set(t, n + 1); } });
+      return out;
+    }
+    if (l.length === r.length) return l.map((x, i) => merge3(b[i], x, r[i], path + '/' + i, based)); // numbered lines
+    return based ? l : r;
+  }
+  function mergeVault(base, local, remote) { // base may be null
+    const out = merge3(base || undefined, local, remote, '', !!base);
+    return Object.assign({}, out, { ui: local.ui }); // folds stay per device
+  }
+  /* merge:end */
+  function redrawSoon() { setTimeout(() => { if (handsOn()) setTimeout(redrawSoon, 2000); else renderAll(); }, 0); }
+  function takeOtherTab() { // another tab of this browser saved since we last looked
+    const cur = localStorage.getItem(KEY);
+    if (cur === null || cur === lastLS) return false;
+    db = mergeVault(lastLS ? JSON.parse(lastLS) : null, db, JSON.parse(cur));
+    lastLS = cur;
+    return true;
+  }
   const rupee = n => '₹' + (n || 0).toLocaleString('en-IN');
 
   /* ---------- date fields open their calendar on click ---------- */
@@ -4330,51 +4409,204 @@
   try { sync = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'); } catch (e) {}
   const saveSync = () => localStorage.setItem(SYNC_KEY, JSON.stringify(sync));
 
-  async function gh(path, opts) {
-    const r = await fetch('https://api.github.com' + path, Object.assign({}, opts || {}, {
-      headers: { 'Authorization': 'Bearer ' + sync.token, 'Accept': 'application/vnd.github+json' }
-    }));
-    if (!r.ok) throw new Error(r.status === 401
+  if (sync && !sync.two) { sync.two = true; sync.auto = true; saveSync(); }
+  const syncReady = () => !!(sync && sync.token && sync.gistId);
+  const readSync = () => { try { sync = JSON.parse(localStorage.getItem(SYNC_KEY) || 'null'); } catch (e) {} };
+
+  async function ghRaw(path, opts, etag) {
+    const headers = { 'Authorization': 'Bearer ' + sync.token, 'Accept': 'application/vnd.github+json' };
+    if (etag) headers['If-None-Match'] = etag;
+    const r = await fetch('https://api.github.com' + path, Object.assign({ cache: 'no-store' }, opts || {}, { headers }));
+    if (!r.ok && r.status !== 304) throw new Error(r.status === 401
       ? 'Token rejected. Make sure it is a classic token with the gist scope.'
+      : r.status === 404 ? 'The cloud vault was not found. Disconnect and connect again.'
       : 'GitHub replied ' + r.status + '. Try again.');
-    return r.json();
+    return r;
   }
+  const gh = async (path, opts) => (await ghRaw(path, opts)).json();
   async function connectSync(token) {
-    sync = { token };
+    sync = { token, two: true, auto: true };
     const gists = await gh('/gists?per_page=100');
     const mine = gists.find(g => g.files && g.files[GIST_FILE]);
-    if (mine) { sync.gistId = mine.id; }
+    if (mine) sync.gistId = mine.id;
     else {
       const g = await gh('/gists', { method: 'POST', body: JSON.stringify({
-        description: GIST_DESC, public: false,
-        files: { [GIST_FILE]: { content: JSON.stringify(db) } }
+        description: GIST_DESC, public: false, files: { [GIST_FILE]: { content: cloudText() } }
       })});
       sync.gistId = g.id;
     }
     saveSync();
     return !!mine;
   }
-  async function pushCloud() {
-    await gh('/gists/' + sync.gistId, { method: 'PATCH', body: JSON.stringify({
-      files: { [GIST_FILE]: { content: JSON.stringify(db) } }
-    })});
-    sync.last = 'pushed ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-    saveSync();
+
+  /* small store for the agreed copy; too big to double up in localStorage */
+  let baseDB = null;
+  function kv(mode, run) {
+    baseDB = baseDB || new Promise((ok, no) => {
+      const r = indexedDB.open('sanctum-sync', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => { baseDB = null; no(r.error); };
+    });
+    return baseDB.then(d => new Promise((ok, no) => {
+      const tx = d.transaction('kv', mode), q = run(tx.objectStore('kv'));
+      tx.oncomplete = () => ok(q && q.result);
+      tx.onerror = tx.onabort = () => no(tx.error);
+    }));
   }
-  async function pullCloud() {
-    const g = await gh('/gists/' + sync.gistId);
-    const f = g.files[GIST_FILE];
+  const kvGet = k => kv('readonly', st => st.get(k));
+  const kvPut = (k, v) => kv('readwrite', st => st.put(v, k));
+
+  const forCloud = v => { const o = Object.assign({}, v); delete o.ui; delete o.fmt; return o; };
+  const cloudText = () => stable(Object.assign(forCloud(db), { fmt: 2 }));
+  async function cloudParse(g) {
+    const f = g.files && g.files[GIST_FILE];
     if (!f) throw new Error('No vault file found in the cloud copy.');
-    let text = f.content;
-    if (f.truncated) text = await (await fetch(f.raw_url)).text();
-    const data = JSON.parse(text);
+    const data = JSON.parse(f.truncated ? await (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content);
     if (!data || !Array.isArray(data.tasks)) throw new Error('Cloud copy is not a Sanctum vault.');
-    db = Object.assign({ tasks: [], people: [], notes: [], habits: [], goals: [], vows: VOW_DEFAULTS(), year: { target: 5000000, earned: 0 }, inbox: [], expenses: [], credits: [], dreams: [], pomo: [], library: [], journal: {}, reviews: { week: {}, month: {} }, monthGoals: {}, blocks: {}, ui: { vowsOpen: true } }, data);
-    if (!db.ui) db.ui = { vowsOpen: true };
-    save(); renderAll(); applyVowsFold();
-    sync.last = 'pulled ' + new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-    saveSync();
+    return data;
   }
+
+  /* Don't redraw under the person's hands: an open dialog, note or half-typed field waits. */
+  const REDRAWN = '#journal-list, #year-body, #dn-rows, #ledger-budget, .inline-edit';
+  const typed = new Set();
+  document.addEventListener('input', e => { if (e.target.closest && e.target.closest(REDRAWN)) typed.add(e.target); });
+  document.addEventListener('focusout', e => { // today's journal saves itself on leaving a field
+    if (e.target.closest && e.target.closest('.j-day.today .j-block')) typed.delete(e.target);
+  });
+  let noteAt = 0;
+  ['np-title', 'np-body'].forEach(id => $(id).addEventListener('input', () => { noteAt = Date.now(); }));
+  function handsOn() {
+    typed.forEach(el => { if (!el.isConnected || el.value === el.defaultValue) typed.delete(el); });
+    const a = document.activeElement;
+    return !!(typed.size || (openNoteId && Date.now() - noteAt < 4000) || calDrag || document.querySelector('.scrim') ||
+      (a && a.matches('input, textarea, select, [contenteditable="true"]') && a.closest(REDRAWN)));
+  }
+
+  function refreshNote(was) { // the open note changed or went away on another device
+    const n = db.notes.find(x => x.id === openNoteId);
+    if (!n) { clearTimeout(npTimer); openNoteId = null; showView('library'); return; }
+    if (was && was.title === n.title && was.body === n.body) return;
+    $('np-title').value = n.title || '';
+    $('np-body').innerHTML = n.rich ? (n.body || '') : esc(n.body || '').replace(/\n/g, '<br>');
+  }
+
+  let syncBusy = false, syncAgain = false, syncFailed = false, waitT = null;
+  function syncLabel(t) { $('sync-btn').textContent = '☁ ' + t; }
+  function paintSync() {
+    if (!syncReady()) syncLabel('Sync');
+    else if (!sync.auto) syncLabel('Sync is off');
+    else syncLabel(sync.last ? 'Synced ' + sync.last : 'Sync');
+  }
+  async function syncNow(byHand) {
+    if (!syncReady() || (!sync.auto && !byHand)) return;
+    if (syncBusy) { syncAgain = true; return; }
+    if (navigator.onLine === false) { syncLabel('Offline'); return; }
+    syncBusy = true; syncAgain = false;
+    clearTimeout(waitT);
+    try {
+      let out = 'done';
+      const run = async () => { out = await syncOnce(); };
+      if (navigator.locks) await navigator.locks.request('sanctum-sync', run); else await run();
+      if (out === 'wait') { syncLabel('Syncs after you finish editing'); waitT = setTimeout(syncNow, 3000); return out; }
+      if (sync) { sync.last = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }); saveSync(); }
+      syncFailed = false; paintSync();
+      return out;
+    } catch (e) {
+      const offline = e instanceof TypeError; // fetch could not reach GitHub
+      syncLabel(offline ? 'Offline' : 'Sync problem');
+      if (!offline && !syncFailed && !byHand) toast('Sync problem: ' + e.message);
+      if (!offline) syncFailed = true;
+      if (byHand) throw offline ? new Error('Could not reach GitHub. Check your connection.') : e;
+    } finally {
+      syncBusy = false;
+      if (syncAgain) { syncAgain = false; waitT = setTimeout(syncNow, 800); }
+    }
+  }
+  async function foldIn() { // kept in storage until done, so a dropped connection can't lose the other copy
+    const f = await kvGet('fold');
+    if (!f) return;
+    const path = '/gists/' + sync.gistId;
+    const [theirs, head] = (await Promise.all([gh(path + '/' + f.below).then(cloudParse), gh(path).then(cloudParse)])).map(forCloud);
+    const both = Object.assign(forCloud(mergeVault(f.base ? JSON.parse(f.base) : null, head, theirs)), { fmt: 2 });
+    await gh(path, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: stable(both) } } }) });
+    await kvPut('fold', null);
+  }
+  async function syncOnce() {
+    readSync();
+    if (!syncReady()) return 'done';
+    await foldIn();
+    if (localStorage.getItem(KEY) !== lastLS && lastLS !== null) {
+      if (handsOn()) return 'wait';
+      takeOtherTab(); renderAll();
+    }
+    // no vault stored here (new or cleared device): never read that as "everything was deleted"
+    const kept = sync.ver && lastLS !== null ? await kvGet('base') : null;
+    let base = kept && kept.ver === sync.ver ? kept.text : null;
+    const known = base ? sync.ver : null, seen = sync.seen || [];
+    const res = await ghRaw('/gists/' + sync.gistId, null, base && sync.etag);
+    let remote = null, ver = known;
+    if (res.status !== 304) {
+      const g = await res.json();
+      ver = g.history[0].version;
+      if (ver !== known) {
+        if (known && seen.includes(ver)) return 'done'; // GitHub answered with an older copy than we already have
+        remote = await cloudParse(g);
+      }
+      sync.etag = res.headers.get('etag') || '';
+    }
+    if (remote) {
+      const old = remote.fmt !== 2 || 'ui' in remote; // written by a version that didn't merge: don't trust what it lacks
+      const text = stable(forCloud(remote));
+      if (await kvGet('pending') === text) base = text; // our own upload whose answer never arrived
+      if (!base) await kvPut('before', { at: Date.now(), text: JSON.stringify(db) });
+      if (handsOn()) return 'wait';
+      await kvPut('base', { ver, text });
+      // nothing below may wait: the vault and its version are stored together
+      const mineBefore = db, merged = mergeVault(base && !old ? JSON.parse(base) : null, db, forCloud(remote));
+      if (!same(forCloud(merged), forCloud(db))) {
+        const note = openNoteId && Object.assign({}, db.notes.find(x => x.id === openNoteId));
+        db = merged;
+        if (!save()) { db = mineBefore; throw new Error('This device is out of storage.'); }
+        renderAll(); applyVowsFold();
+        if (note) refreshNote(note);
+      }
+      sync.ver = ver; sync.seen = [...seen, ver].slice(-30); saveSync();
+      base = text;
+    } else saveSync();
+    const mine = stable(forCloud(db));
+    if (mine === base) return 'done';
+
+    const body = JSON.stringify({ files: { [GIST_FILE]: { content: cloudText() } } });
+    await kvPut('pending', mine);
+    const prev = sync.ver, after = await gh('/gists/' + sync.gistId, { method: 'PATCH', body, keepalive: body.length < 60000 });
+    const now = after.history[0].version, below = after.history[1] && after.history[1].version;
+    await kvPut('base', { ver: now, text: mine });
+    readSync();
+    if (!sync) return 'done';
+    sync.ver = now; sync.etag = ''; sync.seen = [...(sync.seen || []), now].slice(-30); saveSync();
+    if (now !== prev && below && below !== prev) {
+      // another device uploaded between our read and our write: fold its copy back in
+      await kvPut('fold', { base, below });
+      await foldIn();
+      syncAgain = true; // and read the combined copy
+    }
+    if (stable(forCloud(db)) !== mine) syncAgain = true;
+    return 'done';
+  }
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(autoT);
+    if (document.hidden && openNoteId && Date.now() - noteAt < 4000) { clearTimeout(npTimer); npSave(false); noteAt = 0; }
+    syncNow();
+  }); // arriving: fetch. Leaving: send.
+  window.addEventListener('online', () => syncNow());
+  window.addEventListener('focus', () => syncNow());
+  setInterval(() => { if (!document.hidden) syncNow(); }, 20000);
+  window.addEventListener('storage', e => {
+    if (e.key === KEY && !handsOn()) { try { if (takeOtherTab()) renderAll(); } catch (err) {} }
+    if (e.key === SYNC_KEY) { readSync(); paintSync(); }
+  });
+  setTimeout(() => { paintSync(); syncNow(); }, 0);
 
   function openSyncModal() {
     const scrim = document.createElement('div');
@@ -4384,17 +4616,15 @@
       '<div class="modal"><div class="modal-body">' +
         '<label class="f-label">Cloud sync</label>' +
         (connected
-          ? '<div class="sync-note">Connected to your private vault gist. Push sends this device\'s data up; pull replaces this device\'s data with the cloud copy. Ledger screenshots stay on this device; move them with Export / Import vault.</div>' +
-            '<div class="sync-status" id="sy-status">' + (sync.last ? 'LAST ' + sync.last : 'CONNECTED') + '</div>' +
-            '<div class="modal-actions">' +
-              '<button class="primary" id="sy-push">⬆ Push to cloud</button>' +
-              '<button id="sy-pull">⬇ Pull from cloud</button>' +
-              '<span class="grow"></span>' +
-              '<button id="sy-off" class="ghost" style="font-size:10px;font-family:var(--mono);letter-spacing:.1em">DISCONNECT</button>' +
-            '</div>' +
+          ? '<div class="sync-note">Your devices keep each other up to date. Changes go up a few seconds after you make them, and arrive on your other devices within about 20 seconds while Sanctum is open there. Ledger screenshots stay on this device; move them with Export / Import vault.</div>' +
+            '<div class="sync-status" id="sy-status">' + (sync.last ? 'Last synced ' + sync.last : 'Connected') + '</div>' +
+            '<div class="modal-actions"><button class="primary" id="sy-now">Sync now</button></div>' +
             '<label class="sync-note" style="display:flex;gap:9px;align-items:center;cursor:pointer;margin-top:14px">' +
-              '<input type="checkbox" id="sy-auto" style="width:auto;accent-color:var(--red)"' + (sync.auto ? ' checked' : '') + '>' +
-              'Auto-push this device\'s changes a few seconds after each edit. Pull on your other devices before working there.</label>'
+              '<input type="checkbox" id="sy-auto" style="width:auto;min-height:0;accent-color:var(--red)"' + (sync.auto ? ' checked' : '') + '>Sync automatically on this device</label>' +
+            '<div class="modal-actions" style="flex-wrap:wrap">' +
+              '<button id="sy-undo" hidden></button>' +
+              '<button id="sy-off" class="ghost" style="font-size:12px">Disconnect this device</button>' +
+            '</div>'
           : '<div class="sync-note">Sync keeps every device\'s vault identical through a <b>secret GitHub Gist</b> only your account can see. One-time setup:<br><br>' +
             '1. Open <a href="https://github.com/settings/tokens/new?scopes=gist&description=Sanctum+Sync" target="_blank" rel="noopener">github.com/settings/tokens/new</a> (already pre-filled) → set expiry to No expiration → Generate token.<br>' +
             '2. Copy the token and paste it below. It is stored on this device only.</div>' +
@@ -4417,38 +4647,35 @@
         status('CONNECTING…');
         try {
           const found = await connectSync(tok);
-          status(found ? 'CONNECTED — CLOUD VAULT FOUND. PULL TO LOAD IT.' : 'CONNECTED — NEW CLOUD VAULT CREATED FROM THIS DEVICE.', 'ok');
-          setTimeout(() => { close(); openSyncModal(); }, 1400);
+          status(found ? 'Connected. Combining this device with the cloud…' : 'Connected. Cloud vault created from this device.', 'ok');
+          setTimeout(() => { close(); syncNow(); }, 1400);
         } catch (err) { sync = null; status(err.message.toUpperCase(), 'err'); }
       };
       return;
     }
-    scrim.querySelector('#sy-push').onclick = async () => {
-      status('PUSHING…');
-      try { await pushCloud(); status('PUSHED — CLOUD NOW MATCHES THIS DEVICE.', 'ok'); }
-      catch (err) { status(err.message.toUpperCase(), 'err'); }
-    };
-    const pull = scrim.querySelector('#sy-pull');
-    pull.onclick = async () => {
-      if (!pull.dataset.armed) {
-        pull.dataset.armed = '1';
-        pull.textContent = 'Replaces this device — tap again';
-        pull.style.borderColor = 'var(--red)'; pull.style.color = 'var(--red)';
-        return;
-      }
-      status('PULLING…');
-      try { await pullCloud(); status('PULLED — THIS DEVICE NOW MATCHES THE CLOUD.', 'ok'); }
-      catch (err) { status(err.message.toUpperCase(), 'err'); }
-      delete pull.dataset.armed;
-      pull.textContent = '⬇ Pull from cloud';
-      pull.style.borderColor = ''; pull.style.color = '';
+    scrim.querySelector('#sy-now').onclick = async () => {
+      close(); // an open dialog would hold back incoming changes
+      try { const out = await syncNow(true); toast(out === 'wait' ? 'Will sync when you finish editing' : 'Synced', 'ok'); }
+      catch (err) { toast(err.message); }
     };
     scrim.querySelector('#sy-auto').onchange = e => {
-      sync.auto = e.target.checked; saveSync();
-      status(sync.auto ? 'AUTO-PUSH ON' : 'AUTO-PUSH OFF', 'ok');
+      readSync(); if (!sync) return;
+      sync.auto = e.target.checked; saveSync(); paintSync();
+      status(sync.auto ? 'Automatic sync is on' : 'Automatic sync is off', 'ok');
     };
+    kvGet('before').then(old => { // safety net for the first merge on this device
+      const u = scrim.querySelector('#sy-undo');
+      if (!old || !u) return;
+      u.hidden = false; u.style.whiteSpace = 'normal';
+      u.textContent = 'Go back to before first sync, ' + new Date(old.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+      u.onclick = () => {
+        if (!u.dataset.armed) { u.dataset.armed = '1'; u.textContent = 'This replaces the vault on every device. Tap again'; u.style.color = 'var(--red)'; return; }
+        db = Object.assign({}, db, JSON.parse(old.text)); save(); renderAll(); close(); toast('Restored the earlier copy', 'ok');
+      };
+    }).catch(() => {});
     scrim.querySelector('#sy-off').onclick = () => {
-      sync = null; localStorage.removeItem(SYNC_KEY);
+      sync = null; localStorage.removeItem(SYNC_KEY); paintSync();
+      kvPut('fold', null).catch(() => {});
       close(); openSyncModal();
     };
   }
@@ -4615,8 +4842,9 @@
     const what = b.id === 'cb-del' ? 'time block' : b.id === 'dm-del' ? 'dream'
       : ((b.getAttribute('aria-label') || '').replace(/^Delete\s*/, '') || 'item');
     setTimeout(() => {
-      if (JSON.stringify(db) === snap) return;
-      toast('Deleted ' + what, null, () => { db = JSON.parse(snap); save(); renderAll(); toast('Restored', 'ok'); });
+      const after = JSON.stringify(db);
+      if (after === snap) return;
+      toast('Deleted ' + what, null, () => { db = mergeVault(JSON.parse(after), JSON.parse(snap), db); save(); renderAll(); toast('Restored', 'ok'); });
     }, 0);
   }, true); // capture: snapshot before the delete runs
 
@@ -4663,11 +4891,9 @@
     clearTimeout(briefT);
     briefT = setTimeout(() => { try { renderBrief(); renderStats(); } catch (e) {} }, 60);
     try {
-      if (sync && sync.auto && sync.gistId) {
+      if (syncReady() && sync.auto) {
         clearTimeout(autoT);
-        autoT = setTimeout(() => {
-          pushCloud().catch(() => toast('Auto-sync failed — open ☁ Sync to check'));
-        }, 4000);
+        autoT = setTimeout(syncNow, 2500);
       }
     } catch (e) { /* sync not ready yet */ }
   }
