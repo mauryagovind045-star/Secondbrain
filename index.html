@@ -1028,6 +1028,11 @@
     font-family:var(--mono); font-size:11.5px; color:var(--text); flex:none;
   }
 
+  .lg-filter{ margin-bottom:10px; flex-wrap:wrap; }
+  .lg-filter input{ flex:1 1 260px; min-width:0; }
+  .lg-filter select{ flex:0 1 160px; min-width:0; }
+  .lg-filter select.on{ border-color:var(--red); }
+  .lg-found{ display:flex; align-items:center; gap:10px; }
   .lg-fold{
     display:flex; align-items:center; gap:10px; width:100%; min-height:44px;
     padding:0 14px; text-align:left;
@@ -1335,6 +1340,7 @@
     .row{ flex-wrap:wrap; }
     .row > input, .row > textarea{ flex:1 1 130px !important; min-width:0 !important; max-width:none !important; width:auto; }
     .row > select{ flex:1 1 90px; }
+    .row.lg-filter > input{ flex-basis:100% !important; }
     .row > input[type="date"]{ flex-basis:152px !important; }
     .row > button.primary{ flex:0 0 auto; }
     .row:has(> input[type="date"]) > button.primary{ flex:1 0 auto; }
@@ -1782,8 +1788,10 @@
         <div class="lg-card"><h4>Last 6 months</h4><div class="months" id="ledger-months"></div></div>
         <div class="lg-card"><h4>This month by category</h4><div id="ledger-cats"></div></div>
       </div>
-      <div class="row" style="margin-bottom:10px">
+      <div class="row lg-filter">
         <input id="lg-search" placeholder="Search entries — note, category, month (e.g. fuel, dec)…" aria-label="Search expenses">
+        <select id="lg-month" aria-label="Show one month"></select>
+        <select id="lg-tag" aria-label="Show one tag"></select>
       </div>
       <button class="lg-fold" id="lg-fold" aria-expanded="false" aria-controls="ledger-full"></button>
       <ul class="list" id="ledger-full" hidden></ul>
@@ -2872,7 +2880,8 @@
         '<button class="ghost" id="budget-clear" style="font-size:11px">clear</button></div>');
   }
   let lgQuery = '';
-  let lgOpen = false; // the entry list stays folded until asked for; a search always shows its matches
+  let lgMonth = '', lgTag = ''; // 'YYYY-MM' and a CATS key; empty means all
+  let lgOpen = false; // the entry list stays folded until asked for; a search or filter always shows its matches
   function renderExpenses() {
     const today = todayKey();
     const month = today.slice(0, 7);
@@ -2929,17 +2938,36 @@
       .join('') || '<div class="empty" style="padding:30px 0">No spends this month yet</div>';
 
     const q = lgQuery.trim().toLowerCase();
-    const rows = !q ? db.expenses : db.expenses.filter(e =>
+    const have = [...new Set(db.expenses.map(e => e.date.slice(0, 7)))].sort().reverse();
+    const used = Object.keys(CATS).filter(c => c === lgTag || db.expenses.some(e => e.cat === c));
+    if (!have.includes(lgMonth)) lgMonth = '';
+    const fill = (id, all, opts, val) => {
+      const html = '<option value="">' + all + '</option>' + opts.map(([v, l]) => '<option value="' + v + '">' + l + '</option>').join('');
+      const el = $(id);
+      if (el._html !== html) { el.innerHTML = html; el._html = html; }
+      el.value = val;
+      el.classList.toggle('on', !!val);
+    };
+    fill('lg-month', 'All months', have.map(m =>
+      [m, new Date(m + '-01T00:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })]), lgMonth);
+    fill('lg-tag', 'All tags', used.map(c => [c, CATS[c]]), lgTag);
+    const picking = !!(q || lgMonth || lgTag);
+    const rows = !picking ? db.expenses : db.expenses.filter(e =>
+      (!lgMonth || e.date.slice(0, 7) === lgMonth) && (!lgTag || e.cat === lgTag) &&
       ((e.note || '') + ' ' + (CATS[e.cat] || e.cat) + ' ' + shortDate(e.date) + ' ' + e.amt).toLowerCase().includes(q));
     const ul = $('ledger-full');
     const fold = $('lg-fold');
-    fold.hidden = !!q || !db.expenses.length;
+    fold.hidden = picking || !db.expenses.length;
     fold.setAttribute('aria-expanded', lgOpen);
     fold.innerHTML = '<span>' + (lgOpen ? 'Hide entries' : 'Show entries') + '</span><span class="n">' + db.expenses.length + '</span><i></i>';
     ul.hidden = !fold.hidden && !lgOpen;
     if (ul.hidden) { ul.innerHTML = ''; return; }
-    ul.innerHTML = rows.length ? '' : '<div class="empty">' + (q ? 'Nothing matches “' + esc(lgQuery) + '”.' : 'Nothing logged. Every rupee gets counted.') + '</div>';
-    if (q && rows.length) ul.innerHTML = '<div class="tgroup" style="margin-top:0">' + rows.length + ' entries · ' + rupee(rows.reduce((s, e) => s + e.amt, 0)) + '</div>';
+    ul.innerHTML = rows.length ? '' : '<div class="empty">' + (picking ? 'No entries match.' : 'Nothing logged. Every rupee gets counted.') + '</div>';
+    if (picking) {
+      ul.insertAdjacentHTML('afterbegin', '<div class="tgroup lg-found" style="margin-top:0"><span>' + rows.length + (rows.length === 1 ? ' entry · ' : ' entries · ') +
+        rupee(rows.reduce((s, e) => s + e.amt, 0)) + '</span><button class="ghost">Clear</button></div>');
+      ul.querySelector('.lg-found button').onclick = () => lgFind('');
+    }
     rows.forEach(e => {
       const li = document.createElement('li');
       li.className = 'exp-item';
@@ -2978,6 +3006,11 @@
     });
   }
   $('lg-search').addEventListener('input', e => { lgQuery = e.target.value; renderExpenses(); });
+  function lgFind(q) { // start over with just this search
+    $('lg-search').value = lgQuery = q; lgMonth = lgTag = ''; renderExpenses();
+  }
+  $('lg-month').onchange = e => { lgMonth = e.target.value; renderExpenses(); };
+  $('lg-tag').onchange = e => { lgTag = e.target.value; renderExpenses(); };
   $('lg-fold').onclick = () => { lgOpen = !lgOpen; renderExpenses(); };
   $('exp-open').onclick = () => showView('ledger');
   function addExpense(p) {
@@ -5022,7 +5055,7 @@
               () => { jTab = 'day'; renderJournal(); go('journal'); }));
         db.expenses.filter(e => hit(e.note)).slice(0, 4).forEach(e =>
           add('Ledger', '₹', (e.note || '—') + ' · ' + rupee(e.amt), shortDate(e.date), '',
-            () => { $('lg-search').value = q; lgQuery = q; renderExpenses(); go('ledger'); }));
+            () => { lgFind(q); go('ledger'); }));
       }
       PAGES.filter(p => !ql || p[1].toLowerCase().includes(ql)).forEach(p =>
         add('Go to', p[2], p[1], '', 'G ' + KEYS_OF[p[0]], () => go(p[0])));
